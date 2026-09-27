@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from lxml import etree
 
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tests import TransactionCase, tagged
 
 from odoo.addons.odoo_pos_getnet_core.models import getnet_utils
@@ -494,6 +494,103 @@ class TestGetnetBackend(TransactionCase):
         wizard.getnet_terminal_id = terminal2
         vals = wizard._getnet_payment_vals()
         self.assertEqual(vals['getnet_terminal_id'], terminal2.id)
+
+    # ------------------------------------------------------------------
+    # Permisos: el flujo lo opera un contador, no un administrador
+    # ------------------------------------------------------------------
+    def _contador(self):
+        """
+        Usuario de contabilidad SIN Ajustes.
+
+        Correr el flujo como admin no prueba nada: admin pasa cualquier ACL
+        y el sudo() del código quedaría sin verificar.
+        """
+        return self.env['res.users'].create({
+            'name': 'Contador Getnet',
+            'login': 'contador.getnet.%s' % uuid.uuid4().hex[:8],
+            'groups_id': [(6, 0, [
+                self.env.ref('base.group_user').id,
+                self.env.ref('account.group_account_user').id,
+            ])],
+        })
+
+    def test_el_contador_no_puede_leer_payment_provider(self):
+        """
+        Justifica los sudo() de los computes: payment.provider es de
+        base.group_system y el contador NO lo lee. Sin sudo, abrir el form
+        del pago revienta con AccessError antes de mostrar nada. Si algún
+        día se le diera lectura, este test lo avisa y los sudo() podrían
+        revisarse.
+        """
+        contador = self._contador()
+        with self.assertRaises(AccessError):
+            self.provider.with_user(contador).read(['code'])
+
+    def test_el_form_del_pago_abre_para_el_contador(self):
+        """
+        Regresión del AccessError sobre payment.provider: los computes de
+        Getnet se evalúan al cargar el form, así que si piden el proveedor
+        sin sudo el contador no puede ni abrir la pantalla.
+        """
+        contador = self._contador()
+        payment = self._create_payment().with_user(contador)
+        payment.invalidate_recordset()
+        datos = payment.read([
+            'getnet_is_getnet_payment_line',
+            'getnet_is_integrated_journal',
+            'getnet_post_blocked',
+            'getnet_selectable_terminal_ids',
+        ])[0]
+        self.assertTrue(datos['getnet_is_getnet_payment_line'])
+        self.assertTrue(datos['getnet_is_integrated_journal'])
+        self.assertTrue(datos['getnet_post_blocked'])
+        self.assertEqual(datos['getnet_selectable_terminal_ids'],
+                         self.terminal.ids)
+
+    def test_el_contador_ve_los_flags_y_los_guards(self):
+        """Los computes del form no piden permisos que el contador no tenga."""
+        contador = self._contador()
+        payment = self._create_payment().with_user(contador)
+        payment.invalidate_recordset()
+        self.assertTrue(payment.getnet_post_blocked)
+        self.assertTrue(payment.getnet_is_getnet_payment_line)
+        self.assertEqual(payment.getnet_selectable_terminal_ids, self.terminal)
+        # El bloqueo llega como UserError (regla de negocio), no como
+        # AccessError: el contador tiene permiso, lo que falta es el cobro.
+        with self.assertRaises(UserError) as capturado:
+            payment.action_post()
+        self.assertNotIsInstance(capturado.exception, AccessError)
+
+    def test_el_wizard_registrar_pago_abre_para_el_contador(self):
+        """
+        Mismo AccessError que el form del pago, en el wizard «Registrar
+        pago»: su compute lee code y getnet_terminal_ids del proveedor. El
+        wizard no es el camino soportado para cobrar con Getnet, pero el
+        contador lo abre desde cualquier factura y no puede reventar.
+        """
+        contador = self._contador()
+        invoice = self._create_invoice_anexo()
+        wizard = self.env['account.payment.register'].with_user(
+            contador).with_context(
+                active_model='account.move', active_ids=invoice.ids).create({
+                    'journal_id': self.journal.id,
+                    'payment_method_line_id': self.apm_line.id,
+                })
+        self.assertTrue(wizard.getnet_is_getnet_journal)
+        self.assertEqual(wizard.getnet_selectable_terminal_ids, self.terminal)
+        self.assertEqual(wizard.getnet_terminal_id, self.terminal)
+
+    def test_el_contador_confirma_y_concilia(self):
+        """Camino completo con la tx ya aprobada, corrido como contador."""
+        invoice = self._create_invoice_anexo()
+        payment = self._create_payment(
+            amount=invoice.amount_total,
+            getnet_source_invoice_ids=[(6, 0, invoice.ids)])
+        self._create_done_tx(payment)
+        contador = self._contador()
+        payment.with_user(contador).action_post()
+        self.assertEqual(payment.state, 'posted')
+        self.assertEqual(invoice.amount_residual, 0.0)
 
     # ------------------------------------------------------------------
     # Facturas origen: carga desde el form y conciliación
