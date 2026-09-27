@@ -14,7 +14,7 @@ import logging
 import threading
 
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 
 from odoo.addons.odoo_pos_getnet_core.models import getnet_utils
 
@@ -254,7 +254,22 @@ class AccountPayment(models.Model):
             if line.display_type == 'product'
         ]
         vals = getnet_utils.getnet_montos_factura(lineas)
-        numero = move.numero_cfe()
+        # numero_cfe() no se comporta igual en toda la localización:
+        # l10n_uy_einvoice_base lo saca del nombre del asiento y devuelve ''
+        # si no hay, pero l10n_uy_einvoice_uruware lo sobrescribe y levanta
+        # ValidationError cuando la factura no tiene el CFE firmado. En una
+        # BD de cliente el que corre es el de uruware, así que el caso
+        # «factura sin CFE» llega como excepción y no como cadena vacía: sin
+        # esto el contador ve «No se ha emitido el cfe» sin saber qué factura
+        # ni que el cobro Getnet fue lo que se cayó.
+        try:
+            numero = move.numero_cfe()
+        except (UserError, ValidationError) as error:
+            raise UserError(_(
+                'No se pudo obtener el número de CFE de la factura '
+                '%(factura)s (%(error)s); no se puede enviar el cobro a la '
+                'terminal Getnet.',
+                factura=move.display_name, error=error)) from error
         if not numero:
             raise UserError(_(
                 'La factura %s no tiene número de CFE asignado; no se '
