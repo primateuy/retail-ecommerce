@@ -120,7 +120,12 @@ class AccountPayment(models.Model):
                  'payment_method_line_id.payment_provider_id')
     def _compute_getnet_is_getnet_payment_line(self):
         for pay in self:
-            provider = pay.payment_method_line_id.payment_provider_id
+            # sudo: payment.provider sólo tiene ACL de lectura para
+            # base.group_system (addons/payment/security). El contador que
+            # cobra no la tiene, y sin sudo el simple hecho de ABRIR el form
+            # del pago revienta con AccessError sobre payment.provider. Se
+            # lee únicamente 'code'; las credenciales no salen a la vista.
+            provider = pay.payment_method_line_id.payment_provider_id.sudo()
             pay.getnet_is_getnet_payment_line = bool(
                 provider and provider.code == 'getnet')
 
@@ -131,8 +136,9 @@ class AccountPayment(models.Model):
         for pay in self:
             lines = (pay.journal_id.inbound_payment_method_line_ids
                      + pay.journal_id.outbound_payment_method_line_ids)
+            # sudo por lo mismo que el compute de arriba.
             pay.getnet_is_integrated_journal = any(
-                ln.payment_provider_id.code == 'getnet'
+                ln.payment_provider_id.sudo().code == 'getnet'
                 for ln in lines if ln.payment_provider_id)
 
     @api.depends('getnet_transaction_id', 'getnet_transaction_id.state')
@@ -204,12 +210,20 @@ class AccountPayment(models.Model):
                     pay.partner_id = tx.partner_id
 
     def _getnet_provider(self):
-        """Proveedor Getnet resuelto SOLO desde la línea de método de pago."""
+        """
+        Proveedor Getnet resuelto SOLO desde la línea de método de pago.
+
+        Devuelto en sudo: payment.provider es de base.group_system y quien
+        opera el flujo es un contador. Además el posteo necesita leer las
+        credenciales TransAct y tomar el lock de la terminal, que es la
+        máquina actuando en nombre del usuario — el mismo criterio que el
+        sudo() sobre payment.transaction.
+        """
         self.ensure_one()
-        provider = self.payment_method_line_id.payment_provider_id
+        provider = self.payment_method_line_id.payment_provider_id.sudo()
         if provider and provider.code == 'getnet':
             return provider
-        return self.env['payment.provider']
+        return self.env['payment.provider'].sudo()
 
     def _getnet_terminal(self, provider):
         self.ensure_one()
