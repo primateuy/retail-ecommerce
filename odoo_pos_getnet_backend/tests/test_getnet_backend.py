@@ -127,7 +127,35 @@ class TestGetnetBackend(TransactionCase):
             ],
         })
         invoice.action_post()
+        self._sellar_cfe(invoice)
         return invoice
+
+    # Respuesta de firma de Uruware, recortada a lo que numero_cfe() lee.
+    # Los prefijos de namespace van sin declarar a propósito: es la forma
+    # exacta en que el módulo la parsea (xmltodict sobre expat, sin
+    # procesamiento de namespaces).
+    CFE_FIRMADO = (
+        '<RespBody><Resp>'
+        '<a:NumeroCfe>%(numero)s</a:NumeroCfe>'
+        '<a:Serie>A</a:Serie>'
+        '</Resp></RespBody>')
+
+    def _sellar_cfe(self, invoice, numero=None):
+        """
+        Deja la factura como si Uruware ya la hubiera firmado.
+
+        Hace falta porque numero_cfe() NO es el de l10n_uy_einvoice_base en
+        una instalación real: l10n_uy_einvoice_uruware lo sobrescribe y exige
+        el CFE firmado. Probar contra el de base daría verde sobre un camino
+        que en el cliente no se ejecuta nunca.
+
+        17.0: sólo se escribe ``cfe``. ``cfe_type`` es related del tipo de
+        documento latam y escribirlo lo propagaría a ese registro.
+        """
+        if numero is None:
+            numero = 1000 + invoice.id
+        invoice.sudo().write({'cfe': self.CFE_FIRMADO % {'numero': numero}})
+        return numero
 
     def _create_done_tx(self, payment):
         method = self.env.ref('odoo_pos_getnet_core.payment_method_getnet')
@@ -179,6 +207,20 @@ class TestGetnetBackend(TransactionCase):
         self.assertEqual(vals['FacturaMontoGravado'], 20000)
         # DecretoLeyId sin setear: lo solicita el POS (manual)
         self.assertNotIn('DecretoLeyId', vals)
+
+    def test_factura_sin_cfe_firmado_da_error_que_nombra_la_factura(self):
+        """
+        Con uruware instalado, numero_cfe() levanta ValidationError cuando la
+        factura no está firmada. El error que ve el contador tiene que decir
+        QUÉ factura y que lo que falló fue el cobro Getnet.
+        """
+        invoice = self._create_invoice_anexo()
+        invoice.sudo().write({'cfe': False})
+        payment = self._create_payment(
+            getnet_source_invoice_ids=[(6, 0, invoice.ids)])
+        with self.assertRaises(UserError) as capturado:
+            payment._getnet_factura_vals_from_move(invoice)
+        self.assertIn(invoice.name, str(capturado.exception))
 
     def test_consumidor_final_por_tipo_cfe(self):
         from odoo.addons.odoo_pos_getnet_backend.models.account_payment \
