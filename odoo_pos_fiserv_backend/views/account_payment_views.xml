@@ -16,15 +16,16 @@
             <field name="priority" eval="15"/>
             <field name="arch" type="xml">
                 <!--
-                    Botón «Confirmar» estándar: oculto en cualquier escenario Fiserv
-                    sin transacción aprobada. Repetimos las tres ramas (check marcado,
-                    diario integrado, hilo en curso) en el invisible además del flag
-                    ``pos_integrated_post_blocked``. Si por algún inherit posterior el
-                    flag se sobreescribe o el compute no se dispara, el botón sigue
-                    oculto. Fuera del flujo Fiserv se comporta como siempre.
+                    Botón «Confirmar» estándar: oculto si el método de pago es Fiserv
+                    y no hay transacción aprobada, o si el hilo ITD está en curso.
+                    Repetimos esas condiciones además del flag
+                    ``pos_integrated_post_blocked`` por si un inherit posterior lo
+                    sobreescribe. Manda el método de pago: ni el check «Cobrar en
+                    terminal» ni que el diario tenga una línea Fiserv bloquean un
+                    pago en efectivo / «Manual».
                 -->
                 <xpath expr="//button[@name='action_post']" position="attributes">
-                    <attribute name="invisible">state != 'draft' or pos_integrated_post_blocked or fiserv_async_terminal_pending or (fiserv_charge_on_pos and not fiserv_tx_is_done) or (fiserv_is_integrated_journal and not fiserv_tx_is_done) or (fiserv_is_fiserv_payment_line and not fiserv_tx_is_done)</attribute>
+                    <attribute name="invisible">state != 'draft' or pos_integrated_post_blocked or fiserv_async_terminal_pending or (fiserv_is_fiserv_payment_line and not fiserv_tx_is_done)</attribute>
                 </xpath>
                 <!--
                     El ``payment_transaction_id`` nativo de ``account_payment`` sigue
@@ -82,7 +83,7 @@
                             type="object"
                             string="Crear transacción"
                             class="oe_highlight"
-                            invisible="state != 'draft' or fiserv_async_terminal_pending or not (fiserv_charge_on_pos or fiserv_is_fiserv_payment_line or fiserv_is_integrated_journal) or fiserv_tx_is_done"/>
+                            invisible="state != 'draft' or fiserv_async_terminal_pending or not fiserv_is_fiserv_payment_line or fiserv_tx_is_done"/>
                 </xpath>
                 <!-- Banner de procesamiento Fiserv: visible mientras el hilo ITD está activo.
                      fiserv_async_terminal_pending ya está declarado en el bloque del header. -->
