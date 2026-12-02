@@ -20,9 +20,11 @@
             <field name="inherit_id" ref="internal_transfer_payment_fix.view_account_internal_transfer_form"/>
             <field name="priority" eval="99"/>
             <field name="arch" type="xml">
-                <!-- Botón Confirmar: lógica Fiserv combinada con la de la primary. -->
+                <!-- Botón Confirmar: lógica Fiserv combinada con la de la primary.
+                     Debe repetir la condición de odoo_pos_fiserv_backend: manda el
+                     método de pago, no el check ni el diario. -->
                 <xpath expr="//button[@name='action_post']" position="attributes">
-                    <attribute name="invisible">state != 'draft' or pos_integrated_post_blocked or fiserv_async_terminal_pending or (fiserv_charge_on_pos and not fiserv_tx_is_done) or (fiserv_is_integrated_journal and not fiserv_tx_is_done) or (fiserv_is_fiserv_payment_line and not fiserv_tx_is_done) or counter_part_internal_transfer</attribute>
+                    <attribute name="invisible">state != 'draft' or pos_integrated_post_blocked or fiserv_async_terminal_pending or (fiserv_is_fiserv_payment_line and not fiserv_tx_is_done) or counter_part_internal_transfer</attribute>
                 </xpath>
                 <!-- Botón Cancelar. -->
                 <xpath expr="//button[@name='action_cancel']" position="attributes">

@@ -22,7 +22,7 @@ No se necesita en clientes sin LocalizacionUy.
     "author": "PRIMATE",
     "website": "https://www.primate.com",
     "category": "Accounting/Payment",
-    "version": "17.0.1.0.2",
+    "version": "17.0.1.0.3",
     "depends": [
         "odoo_pos_fiserv_backend",
         "internal_transfer_payment_fix",

@@ -159,8 +159,10 @@ class AccountPayment(models.Model):
     @api.depends('payment_method_line_id', 'payment_method_line_id.payment_provider_id')
     def _compute_fiserv_is_fiserv_payment_line(self):
         """Detecta si la línea de método de pago seleccionada pertenece a Fiserv."""
+        # sudo: payment.provider sólo lo lee base.group_system; acá sólo se mira
+        # el código del proveedor para decidir botones, sin exponer credenciales.
         for pay in self:
-            provider = pay.payment_method_line_id.payment_provider_id
+            provider = pay.payment_method_line_id.payment_provider_id.sudo()
             pay.fiserv_is_fiserv_payment_line = bool(provider and provider.code == 'fiserv')
 
     @api.depends(
@@ -175,8 +177,9 @@ class AccountPayment(models.Model):
                 pay.journal_id.inbound_payment_method_line_ids
                 + pay.journal_id.outbound_payment_method_line_ids
             )
+            # sudo: ver _compute_fiserv_is_fiserv_payment_line.
             pay.fiserv_is_integrated_journal = any(
-                ln.payment_provider_id and ln.payment_provider_id.code == 'fiserv'
+                ln.payment_provider_id and ln.payment_provider_id.sudo().code == 'fiserv'
                 for ln in lines
             )
 
@@ -189,14 +192,14 @@ class AccountPayment(models.Model):
         """True si hay tx Fiserv enlazada (code='fiserv') y el pinpad la aprobó."""
         for pay in self:
             tx = pay.payment_transaction_id
-            is_fiserv_tx = bool(tx and tx.provider_id and tx.provider_id.code == 'fiserv')
+            # sudo: ver _compute_fiserv_is_fiserv_payment_line.
+            is_fiserv_tx = bool(tx and tx.provider_id and tx.provider_id.sudo().code == 'fiserv')
             pay.fiserv_tx_is_done = bool(is_fiserv_tx and tx.state == 'done')
 
     @api.depends(
         'fiserv_async_terminal_pending',
-        'fiserv_charge_on_pos',
+        'fiserv_is_fiserv_payment_line',
         'fiserv_tx_is_done',
-        'fiserv_is_integrated_journal',
     )
     def _compute_pos_integrated_flags(self):
         """
@@ -206,17 +209,14 @@ class AccountPayment(models.Model):
         backends coexistan en la misma BD, la UI combine correctamente las
         condiciones aunque Odoo sobreescriba los atributos de la vista.
 
-        ``f_waiting`` también es True si el diario está integrado a Fiserv
-        aunque el usuario aún no haya marcado el check «Cobrar en terminal»:
-        un diario Fiserv exige pasar por el pinpad sí o sí, no se puede
-        Confirmar el pago directo.
+        ``f_waiting`` lo decide el método de pago del pago, no el diario ni el
+        check: un método Fiserv exige pasar por el pinpad; cualquier otro
+        (efectivo, «Manual»…) se confirma directo aunque el diario tenga
+        además una línea Fiserv o el check haya quedado marcado.
         """
         for pay in self:
             f_pending = pay.fiserv_async_terminal_pending
-            f_waiting = (
-                (pay.fiserv_charge_on_pos or pay.fiserv_is_integrated_journal)
-                and not pay.fiserv_tx_is_done
-            )
+            f_waiting = pay.fiserv_is_fiserv_payment_line and not pay.fiserv_tx_is_done
             f_done = pay.fiserv_tx_is_done
 
             o_pending = o_waiting = o_done = False
@@ -237,7 +237,7 @@ class AccountPayment(models.Model):
             if not tx or not tx.provider_id:
                 pay.fiserv_payment_tx_provider_code = False
                 continue
-            c = tx.provider_id.code
+            c = tx.provider_id.sudo().code  # sudo: ver _compute_fiserv_is_fiserv_payment_line
             pay.fiserv_payment_tx_provider_code = c if c not in (False, None) else False
 
     @api.depends('journal_id', 'company_id', 'payment_method_line_id')
@@ -253,7 +253,7 @@ class AccountPayment(models.Model):
             line = pay.payment_method_line_id
             if not line:
                 continue
-            provider = line.payment_provider_id
+            provider = line.payment_provider_id.sudo()  # sudo: sólo se lee el código
             if not provider or provider.code != 'fiserv':
                 continue
             terminals = self.env['fiserv.pos.terminal'].search(
@@ -295,19 +295,47 @@ class AccountPayment(models.Model):
         if tx.amount:
             self.amount = tx.amount
 
-    @api.onchange('journal_id')
+    @api.onchange('journal_id', 'payment_method_line_id')
     def _onchange_fiserv_auto_charge_integrated_journal(self):
         """
-        Auto-marca «Cobrar en terminal Fiserv» cuando el diario elegido tiene una
-        línea de método de pago con proveedor Fiserv. Evita que el usuario tenga
-        que tildar manualmente el check cada vez que cambia de diario integrado.
+        El check «Cobrar en terminal Fiserv» sigue al método de pago: se marca
+        con un método Fiserv (preseleccionando la terminal única) y se DESMARCA
+        con cualquier otro.
+
+        Antes sólo se marcaba. Como el form de pagos abre en el diario Fiserv
+        cuando es el primero por secuencia, el check quedaba pegado al pasar a
+        efectivo / «Manual» y el pago mostraba «Crear transacción» en lugar de
+        «Confirmar», sin forma de destildarlo (el grupo Fiserv se oculta).
         """
-        if self.fiserv_is_integrated_journal and not self.fiserv_charge_on_pos:
-            self.fiserv_charge_on_pos = True
-            # Preselección del único terminal si aplica (reutiliza el onchange anterior)
-            terminals = self.fiserv_selectable_terminal_ids
-            if len(terminals) == 1:
-                self.fiserv_terminal_id = terminals[0]
+        for pay in self:
+            if pay.fiserv_is_fiserv_payment_line:
+                pay.fiserv_charge_on_pos = True
+                terminals = pay.fiserv_selectable_terminal_ids
+                if len(terminals) == 1 and not pay.fiserv_terminal_id:
+                    pay.fiserv_terminal_id = terminals[0]
+            elif pay.fiserv_charge_on_pos:
+                pay.fiserv_charge_on_pos = False
+                pay.fiserv_terminal_id = False
+                pay.fiserv_original_transaction_id = False
+
+    def _fiserv_clear_stale_charge_flag(self):
+        """
+        Desmarca el check Fiserv en pagos cuyo método no es Fiserv. Cubre lo
+        que el onchange no ve: pagos guardados antes de este arreglo, RPC e
+        importaciones.
+        """
+        stale = self.filtered(
+            lambda p: p.state == 'draft'
+            and p.fiserv_charge_on_pos
+            and not p.fiserv_is_fiserv_payment_line
+        )
+        if stale:
+            stale.write({
+                'fiserv_charge_on_pos': False,
+                'fiserv_terminal_id': False,
+                'fiserv_original_transaction_id': False,
+            })
+        return stale
 
     def _fiserv_backend_fiserv_provider(self):
         """
@@ -656,8 +684,16 @@ class AccountPayment(models.Model):
                 )
             )
 
+        # Un check pegado de cuando el form abrió en el diario Fiserv no puede
+        # exigir el pinpad a un pago en efectivo / «Manual».
+        self._fiserv_clear_stale_charge_flag()
+
+        # Manda el método de pago: un método Fiserv exige la transacción
+        # aprobada. Cubre también RPC y acciones de servidor (los modifiers de
+        # la vista no aplican). Un método no Fiserv sigue el flujo estándar
+        # aunque el diario tenga además una línea Fiserv.
         fiserv_needs_tx = self.filtered(
-            lambda p: p.fiserv_charge_on_pos
+            lambda p: p.fiserv_is_fiserv_payment_line
             and p.state == 'draft'
             and not p.is_internal_transfer
             and p.payment_type in ('inbound', 'outbound')
@@ -668,25 +704,6 @@ class AccountPayment(models.Model):
                 _(
                     'Debe crear primero la transacción con el botón «Crear transacción» '
                     'y esperar la aprobación del terminal antes de confirmar el pago.'
-                )
-            )
-
-        # Diario integrado Fiserv sin tx aprobada: forzar el flujo «Crear transacción».
-        # Cubre el caso en que el usuario llega al action_post por RPC o por una
-        # acción de servidor que evita la UI (los modifiers de la vista no aplican).
-        integrated_no_tx = self.filtered(
-            lambda p: p.fiserv_is_integrated_journal
-            and p.state == 'draft'
-            and not p.is_internal_transfer
-            and p.payment_type in ('inbound', 'outbound')
-            and (not p.payment_transaction_id or p.payment_transaction_id.state != 'done')
-        )
-        if integrated_no_tx:
-            raise UserError(
-                _(
-                    'El diario seleccionado está integrado a Fiserv. Use el botón '
-                    '«Crear transacción» y espere la aprobación del terminal antes '
-                    'de confirmar el pago.'
                 )
             )
 
