@@ -1,0 +1,5 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_product_barcode_alt_user,product.barcode.alt.user,model_product_barcode_alt,base.group_user,1,0,0,0
+access_product_barcode_alt_pos_manager,product.barcode.alt.pos.manager,model_product_barcode_alt,point_of_sale.group_pos_manager,1,1,1,1
+access_product_barcode_alt_stock_manager,product.barcode.alt.stock.manager,model_product_barcode_alt,stock.group_stock_manager,1,1,1,1
+access_product_barcode_alt_system,product.barcode.alt.system,model_product_barcode_alt,base.group_system,1,1,1,1
