@@ -91,8 +91,8 @@ class TestMultiBarcode(TransactionCase):
         })
         self.assertEqual(codigo.product_id, self.producto)
 
-    def test_alta_desde_plantilla_con_variantes_falla(self):
-        """Con varias variantes hay que elegir cual, no se adivina."""
+    def _plantilla_con_variantes(self):
+        """Plantilla de dos variantes, para los casos de eleccion."""
         atributo = self.env["product.attribute"].create({
             "name": "Talle",
             "value_ids": [
@@ -109,11 +109,33 @@ class TestMultiBarcode(TransactionCase):
             })],
         })
         self.assertGreater(plantilla.product_variant_count, 1)
+        return plantilla
+
+    def test_alta_desde_plantilla_con_variantes_falla(self):
+        """Con varias variantes hay que elegir cual, no se adivina."""
+        plantilla = self._plantilla_con_variantes()
         with self.assertRaises(ValidationError):
             self.Alt.create({
                 "product_tmpl_id": plantilla.id,
                 "barcode": "ALT-REMERA",
             })
+
+    def test_alta_desde_plantilla_eligiendo_la_variante(self):
+        """La columna Variante de la pestana: el One2many manda las dos cosas.
+
+        El alta llega con product_tmpl_id (lo pone el One2many de la plantilla)
+        y con product_id (lo elige el usuario). Gana la variante elegida y la
+        plantilla queda recalculada por el related, sin escribirse.
+        """
+        plantilla = self._plantilla_con_variantes()
+        variante = plantilla.product_variant_ids[1]
+        codigo = self.Alt.create({
+            "product_tmpl_id": plantilla.id,
+            "product_id": variante.id,
+            "barcode": "ALT-REMERA-M",
+        })
+        self.assertEqual(codigo.product_id, variante)
+        self.assertEqual(codigo.product_tmpl_id, plantilla)
 
     def test_el_indice_llega_al_pdv(self):
         """_pos_data_process arma el diccionario codigo -> id de producto."""
