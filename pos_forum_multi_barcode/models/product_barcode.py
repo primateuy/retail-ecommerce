@@ -120,15 +120,17 @@ class ProductBarcodeAlt(models.Model):
     def _variante_de_plantilla(self, product_tmpl_id):
         """Resuelve la variante cuando el codigo se carga desde la plantilla.
 
-        Solo tiene sentido con una unica variante: con varias, el codigo
-        pertenece a una en concreto y hay que cargarlo desde la variante.
+        Solo se puede deducir con una unica variante: con varias, el codigo
+        pertenece a una en concreto y la vista pide elegirla en la columna
+        "Variante" de la pestana.
         """
         plantilla = self.env["product.template"].browse(product_tmpl_id)
         if plantilla.product_variant_count != 1:
             raise ValidationError(
                 _(
-                    "El producto %(producto)s tiene varias variantes: cargue "
-                    "el codigo de barra desde la variante que corresponda.",
+                    "El producto %(producto)s tiene varias variantes: elija "
+                    "en la columna Variante a cual pertenece el codigo de "
+                    "barra.",
                     producto=plantilla.display_name,
                 )
             )
@@ -139,13 +141,14 @@ class ProductBarcodeAlt(models.Model):
         for vals in vals_list:
             if vals.get("barcode"):
                 vals["barcode"] = self._normalize(vals["barcode"])
-            # Alta desde la pestana de la plantilla: product_tmpl_id es un
-            # related de solo lectura, asi que se traduce a la variante y se
-            # descarta para que el related lo vuelva a calcular.
-            if not vals.get("product_id") and vals.get("product_tmpl_id"):
-                vals["product_id"] = self._variante_de_plantilla(
-                    vals.pop("product_tmpl_id")
-                )
+            # Alta desde la pestana de la plantilla: el One2many manda el
+            # product_tmpl_id, que es un related de solo lectura. Se descarta
+            # siempre —para que lo recalcule el related y no se escriba la
+            # plantilla de la variante— y, si la linea no trae variante, se
+            # deduce de la plantilla.
+            product_tmpl_id = vals.pop("product_tmpl_id", False)
+            if not vals.get("product_id") and product_tmpl_id:
+                vals["product_id"] = self._variante_de_plantilla(product_tmpl_id)
         return super().create(vals_list)
 
     def write(self, vals):

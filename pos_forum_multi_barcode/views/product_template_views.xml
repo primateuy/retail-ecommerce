@@ -7,6 +7,14 @@
         dos. En el variante el campo alt_barcode_ids resuelve contra el
         One2many de product.product, que apunta a la variante en vez de a la
         plantilla, y el alta queda bien en ambos casos.
+
+        La columna "Variante" solo se muestra en la plantilla de un producto
+        con mas de una variante, que es el unico caso en que hay algo que
+        elegir. Con una sola variante se resuelve sola en el create, y en la
+        ficha del variante la variante ya es la del formulario.
+
+        product_variant_count e is_product_variant ya vienen en el arch de
+        product.product_template_form_view, no hace falta declararlos.
     -->
     <record id="product_template_form_view_inherit_multi_barcode" model="ir.ui.view">
         <field name="name">product.template.form.multi.barcode</field>
@@ -19,14 +27,18 @@
                         <tree editable="bottom">
                             <field name="sequence" widget="handle"/>
                             <field name="barcode"/>
+                            <field name="product_id"
+                                   string="Variante"
+                                   domain="[('product_tmpl_id', '=', parent.id)]"
+                                   column_invisible="parent.is_product_variant or parent.product_variant_count == 1"/>
                             <field name="note"/>
                         </tree>
                     </field>
                     <p class="text-muted">
                         Codigos adicionales por los que el Punto de Venta
                         encuentra este producto, ademas del codigo principal.
-                        Si el producto tiene varias variantes, el codigo se
-                        carga desde la variante.
+                        Si el producto tiene varias variantes, elija en cada
+                        linea a que variante pertenece el codigo.
                     </p>
                 </page>
             </xpath>

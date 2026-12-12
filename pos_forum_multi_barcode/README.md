@@ -6,13 +6,19 @@ el buscador**.
 
 ## Cómo se usa
 
-En la ficha del producto (o de la variante, si tiene varias) hay una pestaña
-**Códigos de barra adicionales**. Cada línea es un código más por el que ese
-producto se puede encontrar. El campo *Nota* sirve para dejar asentado de dónde
-sale el código: proveedor, envase viejo, etc.
+En la ficha del producto hay una pestaña **Códigos de barra adicionales**. Cada
+línea es un código más por el que ese producto se puede encontrar. El campo
+*Nota* sirve para dejar asentado de dónde sale el código: proveedor, envase
+viejo, etc.
 
-También hay un listado completo en **Punto de Venta › Productos › Códigos de
-barra adicionales**, agrupado por producto.
+Si el producto tiene **varias variantes**, la pestaña muestra además la columna
+*Variante*: cada código pertenece a una variante concreta y hay que elegirla ahí
+(también se puede cargar entrando a la variante, donde la columna no aparece
+porque ya está implícita). Con una sola variante la columna se oculta y el
+código se asigna solo.
+
+El módulo **no tiene menú propio**: los códigos se cargan siempre desde la ficha
+del producto.
 
 Los códigos se cargan al abrir la sesión del PDV. Después de agregar uno hay que
 **cerrar y volver a abrir la sesión** para que la caja lo tome.
@@ -24,7 +30,8 @@ Los códigos se cargan al abrir la sesión del PDV. Después de agregar uno hay 
 - La unicidad es **por compañía**, no global: con varias compañías el mismo
   código puede pertenecer a productos distintos.
 - El código principal **siempre gana**: un adicional nunca lo pisa.
-- Si el producto tiene varias variantes, el código se carga desde la variante.
+- Si el producto tiene varias variantes, hay que indicar a cuál pertenece el
+  código: no se puede dejar a nivel de plantilla.
 
 ## Migración a 18.0 / 19.0
 
