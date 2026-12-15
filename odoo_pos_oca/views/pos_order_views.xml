@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Ticket 3738: ventas cobradas con OCA cuya factura automática falló. -->
+    <record id="view_pos_order_form_oca_factura_pendiente" model="ir.ui.view">
+        <field name="name">pos.order.form.oca.factura.pendiente</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_pos_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@name='button_box']" position="before">
+                <field name="oca_factura_pendiente" invisible="1"/>
+                <div class="alert alert-warning" role="alert" invisible="not oca_factura_pendiente">
+                    <strong>Cobrada con tarjeta OCA y sin factura.</strong>
+                    El cobro quedó hecho: no se vuelve a cobrar. La factura automática falló:
+                    hay que corregir el motivo y generar la factura de esta venta.
+                    <div><field name="oca_factura_error" readonly="1"/></div>
+                </div>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_pos_order_filter_oca_factura_pendiente" model="ir.ui.view">
+        <field name="name">pos.order.search.oca.factura.pendiente</field>
+        <field name="model">pos.order</field>
+        <field name="inherit_id" ref="point_of_sale.view_pos_order_filter"/>
+        <field name="arch" type="xml">
+            <xpath expr="//filter[@name='invoiced']" position="after">
+                <filter string="Cobradas sin factura (OCA)" name="oca_factura_pendiente"
+                        domain="[('oca_factura_pendiente', '=', True)]"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

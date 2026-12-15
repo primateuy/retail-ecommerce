@@ -24,6 +24,30 @@ class PosOrder(models.Model):
         help='Transacción OCA más reciente asociada a la orden (p. ej. reporte PDF de voucher).',
     )
 
+    # Ticket 3738 (Forum, 02/12/2026): venta con RUT cobrada con OCA, la factura falló y la
+    # cajera no se enteró. El ticket salió como si nada y el cliente se fue sin comprobante.
+    # El cobro no se toca (ver _generate_pos_order_invoice): lo que falta es que se vea.
+    oca_factura_error = fields.Text(
+        string='Motivo del fallo de factura (cobro OCA)',
+        copy=False,
+        readonly=True,
+        help='Error que devolvió la facturación automática de una venta ya cobrada en el '
+             'terminal OCA. El cobro quedó hecho; la factura hay que generarla desde el backend.',
+    )
+    oca_factura_pendiente = fields.Boolean(
+        string='Cobrada sin factura (OCA)',
+        compute='_compute_oca_factura_pendiente',
+        store=True,
+        copy=False,
+        help='La venta se cobró en el terminal OCA, la factura automática falló y todavía no '
+             'tiene factura. Deja de estar marcada en cuanto la orden tiene factura.',
+    )
+
+    @api.depends('oca_factura_error', 'account_move')
+    def _compute_oca_factura_pendiente(self):
+        for order in self:
+            order.oca_factura_pendiente = bool(order.oca_factura_error) and not order.account_move
+
     @api.depends('state', 'payment_ids', 'payment_ids.payment_transaction_id')
     def _compute_oca_voucher_transaction_id(self):
         """
@@ -493,20 +517,61 @@ class PosOrder(models.Model):
                 "con to_invoice=False. Error: %s",
                 self.name, exc, exc_info=True,
             )
+            motivo = str(exc) or exc.__class__.__name__
             try:
                 self.sudo().write({'to_invoice': False})
             except Exception:
                 _logger.debug("POS OCA: no se pudo setear to_invoice=False", exc_info=True)
+            # Ticket 3738: la orden queda marcada para refacturar y la marca viaja al PDV
+            # (create_from_ui), que le avisa a la cajera. El cobro no se toca.
+            try:
+                self.sudo().write({'oca_factura_error': motivo})
+            except Exception:
+                _logger.exception("POS OCA: no se pudo marcar la orden %s para refacturar", self.name)
             try:
                 self.message_post(body=_(
                     "No se pudo generar la factura automáticamente tras cobrar en "
                     "terminal OCA: %s.\n\nLa transacción fue aprobada; la orden "
                     "queda pagada. Corrija los datos y regenere la factura desde "
                     "el backend."
-                ) % (str(exc) or exc.__class__.__name__))
+                ) % motivo)
             except Exception:
                 _logger.debug("POS OCA: no se pudo postear mensaje en chatter", exc_info=True)
             return False
+
+    @api.model
+    def create_from_ui(self, orders, draft=False):
+        """Agrega a cada fila si la venta quedó cobrada con OCA y sin factura (ticket 3738)."""
+        return self._oca_agregar_factura_pendiente(super().create_from_ui(orders, draft=draft))
+
+    @api.model
+    def _oca_agregar_factura_pendiente(self, res):
+        """
+        Agrega ``oca_factura_pendiente`` y ``oca_factura_error`` a cada fila de create_from_ui.
+
+        Con eso el PDV avisa a la cajera que el cobro quedó hecho y la factura no se emitió.
+        Que esto falle no puede trabar la sincronización: sin el dato no hay aviso, nada más.
+
+        :param list res: lo que devuelve ``create_from_ui`` (dicts con ``id``).
+        :return list: la misma lista, con la marca en cada fila.
+        """
+        if not res:
+            return res
+        try:
+            ids = [fila['id'] for fila in res if isinstance(fila, dict) and fila.get('id')]
+            datos = {
+                d['id']: d
+                for d in self.browse(ids).read(['oca_factura_pendiente', 'oca_factura_error'])
+            }
+            for fila in res:
+                if not isinstance(fila, dict):
+                    continue
+                extra = datos.get(fila.get('id')) or {}
+                fila['oca_factura_pendiente'] = bool(extra.get('oca_factura_pendiente'))
+                fila['oca_factura_error'] = extra.get('oca_factura_error') or ''
+        except Exception:
+            _logger.exception("POS OCA: no se pudo agregar la marca de factura pendiente")
+        return res
 
     def _associate_oca_transactions(self):
         """
