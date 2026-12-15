@@ -34,6 +34,30 @@ class PosBackendBoxPaymentMethod(models.Model):
             return self.env['pos_backend.terminal.getnet']
         return super()._get_terminal_implementation(provider)
 
+    def _get_terminal_device_key(self):
+        """El APARATO que atiende este medio, para pedir UN cierre de lote por pinpad.
+
+        El pinpad es del medio (`getnet_terminal_id`), no de la caja: una caja
+        puede tener dos medios Getnet en dos pinpads, y cerrar uno solo
+        dejaba el otro sin cerrar su lote y sin contar lo que tenía en vuelo
+        (B26, decisión 55). Dos medios en el mismo pinpad dan la misma clave.
+
+        Seguro con un pos_backend que todavía no tiene el gancho: ahí nadie
+        lo llama, y el `super()` se busca con `getattr` para no romper si el
+        padre no lo define. Sin pinpad, o con otro proveedor, decide el padre
+        (por defecto, una clave por medio).
+
+        Returns:
+            tuple: ("getnet", id del pinpad), o la clave del padre.
+        """
+        self.ensure_one()
+        if self.terminal_provider == 'getnet' and self.getnet_terminal_id:
+            return ('getnet', self.getnet_terminal_id.id)
+        padre = getattr(super(), '_get_terminal_device_key', None)
+        if padre is not None:
+            return padre()
+        return ('medio', self.id)
+
     @api.constrains('terminal_provider', 'getnet_terminal_id')
     def _check_getnet_terminal(self):
         """Elegir Getnet sin decir qué pinpad no cobra nada, y hay que decirlo.
