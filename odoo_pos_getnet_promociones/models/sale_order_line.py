@@ -39,9 +39,14 @@ class AccountMoveLine(models.Model):
 class PosBackendApp(models.AbstractModel):
     _inherit = 'pos_backend.app'
 
-    def _get_order_line_data(self, line):
-        """En el ticket, la línea de la promoción se lee con su nombre."""
-        datos = super()._get_order_line_data(line)
+    def _get_order_line_data(self, line, *args, **kwargs):
+        """En el ticket, la línea de la promoción se lee con su nombre.
+
+        Pasa los argumentos que agregue pos_backend sin nombrarlos: desde T4
+        recibe `image_urls`, y con la firma fija esto reventaba al leer el
+        pedido (4858, I07).
+        """
+        datos = super()._get_order_line_data(line, *args, **kwargs)
         if line.getnet_promocion_id:
             datos['product_name'] = line.description or datos['product_name']
         return datos

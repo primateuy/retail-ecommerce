@@ -12,8 +12,11 @@ manual, porque sin WSDL no hay captura (ver getnet_supuestos_lectura.py).
 import uuid
 from unittest.mock import patch
 
+from psycopg2 import IntegrityError
+
 from odoo.exceptions import UserError, ValidationError
 from odoo.tests import TransactionCase, tagged
+from odoo.tools import mute_logger
 
 from odoo.addons.odoo_pos_getnet_core.models import (
     payment_transaction as pt_mod,
@@ -74,6 +77,11 @@ class TestPromocionesGetnet(TransactionCase):
             'payment_provider_id': cls.provider.id,
         })
         cls.local = cls.env['pos_backend.local'].create({'name': 'Local Promos'})
+        # Desde T2 de pos_backend el tipo de pedido es obligatorio para mandar
+        # a cobrar; con un único tipo en el local, el pedido nace con él.
+        tipo = cls.env['sale.order.type'].sudo().create({
+            'name': 'Tipo Promos', 'company_id': (cls.local.company_id or cls.env.company).id})
+        cls.local.sudo().order_type_ids = [(6, 0, tipo.ids)]
         cls.box = cls.env['pos_backend.box'].create(
             {'name': 'Caja Promos', 'local_id': cls.local.id})
         cls.company = cls.box.company_id
@@ -254,10 +262,17 @@ class TestPromocionesGetnet(TransactionCase):
             'cuenta_id': self.cuenta_descuentos.id})
         self.assertEqual(promo.producto_descuento_id, self.env.ref(
             'odoo_pos_getnet_promociones.producto_descuento_promocion'))
-        with self.assertRaises(ValidationError):
-            with self.env.cr.savepoint():
+        # Instalado de cero, la columna es NOT NULL y frena la base; con
+        # promociones de antes del campo, el constraint (4858, I07).
+        # (el assertRaises de Odoo no acepta una tupla de excepciones)
+        try:
+            with mute_logger('odoo.sql_db'), self.env.cr.savepoint():
                 self.env['getnet.promocion'].create({
                     'name': 'Sin cuenta', 'porcentaje': 5, 'company_id': self.company.id})
+        except (ValidationError, IntegrityError):
+            pass
+        else:
+            self.fail('se creó una promoción sin cuenta contable')
 
     # ==================================================================
     # B · detección automática
