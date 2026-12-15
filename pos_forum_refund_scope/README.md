@@ -39,19 +39,37 @@ Con eso:
   sale ningún cartel y el core crea **dos** órdenes de reembolso, una por cada origen, de
   las que el cajero sólo ve la última;
 - no se pierde funcionalidad: el reembolso multi-orden del core sólo opera entre órdenes
-  **no** facturadas, que en FORUM no existen.
+  **no** facturadas, que en FORUM no existen;
+- y al abrir el PDV se descartan las marcas abandonadas que hayan quedado, así que las
+  terminales ya sucias se limpian solas con el deploy (ver más abajo).
 
 `_getRefundableDetails` tiene un único uso en todo el código (core y custom), así que el
 patch es acotado.
 
 ## Limpiar las marcas viejas
 
-El módulo las vuelve inofensivas, pero siguen mostrándose como «Por reembolsar: N» si se
-abre esa orden. Para borrarlas:
+Las marcas que ya quedaron colgadas **se borran solas**: el módulo las descarta al abrir el
+PDV (`pos_store.js::after_load_server_data`) y persiste el resultado.
+
+Esto importa porque **esas marcas no están en la base**: viven en el `localStorage` del
+navegador de cada caja. No se pueden borrar desde el servidor, ni por XML-RPC, ni desde la
+consola de otra máquina — abrir el PDV desde otra PC mira otro `localStorage`. Desplegar
+este módulo es la única vía remota, justamente porque es código que sale del servidor y
+corre en el navegador de la caja. Alcanza con que la cajera abra el PDV como todos los días.
+
+Se borra **sólo lo que no tiene orden destino asignada**, que es exactamente la marca
+abandonada. En cuanto el cajero pulsa Reembolso, `onDoRefund` le asigna el
+`destinationOrderUid`, y a partir de ahí la entrada la necesitan `set_quantity` (para topear
+la cantidad a devolver), `removeOrder` y `_after_flush_orders`: esas no se tocan.
+
+Efecto lateral buscado: una cantidad marcada y no confirmada ya no sobrevive a un reinicio
+del PDV. Es la semántica correcta — es estado de pantalla, no un dato del negocio.
+
+### A mano, si hace falta destrabar una caja antes del deploy
 
 - **Desde el PDV**: abrir la orden, seleccionar la línea y pulsar `⌫` hasta que la marca
   desaparezca.
-- **Desde la consola del navegador**, cuando no se sabe qué orden es:
+- **Desde la consola del navegador de esa PC** (F12), cuando no se sabe qué orden es:
 
   ```js
   posmodel.toRefundLines                       // lista las pendientes (ver orderBackendId)

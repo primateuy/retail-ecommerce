@@ -22,7 +22,12 @@
         No se pierde funcionalidad: el reembolso multi-orden del core ya es
         imposible con ordenes facturadas, que es el 99,9% de las de FORUM.
 
-        Ver el README para como limpiar las marcas viejas que hayan quedado.
+        Ademas limpia solo, al abrir el PDV, las marcas abandonadas que hayan
+        quedado en el localStorage de cada caja. Esas marcas no estan en la base:
+        no se pueden borrar desde el servidor ni desde otra maquina, y este
+        modulo es la unica via remota, porque es codigo que se despliega y corre
+        en el navegador de la caja. Se borra solo lo que no tiene orden destino
+        asignada; los reembolsos ya iniciados no se tocan.
     """,
     "author": "PRIMATE",
     "website": "https://www.primateuy.com",
@@ -34,7 +39,7 @@
     "data": [],
     "assets": {
         "point_of_sale._assets_pos": [
-            "pos_forum_refund_scope/static/src/overrides/ticket_screen.js",
+            "pos_forum_refund_scope/static/src/overrides/**/*",
         ],
     },
     "license": "LGPL-3",
