@@ -352,6 +352,13 @@ def _fiserv_build_confirm_financial_purchase_payload(
 
     ``payment_method`` es el driver que expone ``get_formatted_timestamp()`` (puede ser
     un ``pos.payment.method`` o un ``payment.provider``).
+
+    Campos según la especificación ITD v3.5, pág. 23-25 (processConfirmFinancialPurchase):
+    los montos e impuestos son los de la compra original (``TaxAmount`` incluido: antes
+    se forzaba ``"0"``); ``CardAccountType`` va vacío porque la tabla (pág. 84) sólo tiene
+    10/20/80/90 y aplica únicamente a Maestro (antes se mandaba ``"0"``, que no existe);
+    ``Acquirer``/``Issuer``/``CardNumber`` **no** son campos del confirm y ya no se
+    reenvían (``query_result`` sólo aporta las cuotas elegidas en el pinpad).
     """
     quota_value = _fiserv_resolve_quota_for_confirm(original_purchase_data, query_result)
     try:
@@ -379,12 +386,9 @@ def _fiserv_build_confirm_financial_purchase_payload(
         'TaxableAmount': str(original_purchase_data.get('TaxableAmount', '0')),
         'InvoiceAmount': str(original_purchase_data.get('InvoiceAmount', '0')),
         'InvoiceNumber': str(original_purchase_data.get('InvoiceNumber', '1')),
-        'TaxAmount': '0',
+        'TaxAmount': str(original_purchase_data.get('TaxAmount') or '0'),
         'TipAmount': '0',
-        'CardAccountType': '0',
-        'Acquirer': query_result.get('Acquirer', ''),
-        'Issuer': query_result.get('Issuer', ''),
-        'CardNumber': query_result.get('CardNumber', ''),
+        'CardAccountType': '',
     }
 
 
