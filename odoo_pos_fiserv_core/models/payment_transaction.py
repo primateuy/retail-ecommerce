@@ -740,7 +740,7 @@ class PaymentTransaction(models.Model):
                 return True
         return False
 
-    def update_fiserv_transaction(self, itd_response):
+    def update_fiserv_transaction(self, itd_response, pos_data=None):
         """
         Actualiza una transacción Fiserv existente con nueva información.
         Usa mensaje parseado según POSLink v135 y considera posResponseCode para estado error.
@@ -752,6 +752,9 @@ class PaymentTransaction(models.Model):
 
         Args:
             itd_response (dict): Nueva respuesta del POS
+            pos_data (dict|None): Request enviado a ITD. Si la transacción todavía no lo
+                tiene guardado, se guarda en ``fiserv_complete_request`` (auditoría, 3732:
+                en staging las 20 transacciones de dic-2026 quedaron sin request).
         """
         response_code = str(itd_response.get('ResponseCode', '999')).strip()
         new_state = self._get_transaction_state_with_pos_response(response_code, itd_response)
@@ -763,6 +766,10 @@ class PaymentTransaction(models.Model):
             'fiserv_response_message': state_message,
             'fiserv_complete_response': json.dumps(itd_response, indent=2, ensure_ascii=False),
         }
+        if pos_data and not self.fiserv_complete_request:
+            update_vals['fiserv_complete_request'] = json.dumps(
+                pos_data, indent=2, ensure_ascii=False
+            )
 
         # --- Referencia legible: al actualizar tras Query, debe coincidir con creación completa ---
         update_vals['reference'] = self._generate_fiserv_reference_from_complete_data(itd_response)
@@ -1507,7 +1514,7 @@ class PaymentTransaction(models.Model):
                 limit=1,
             )
             if transaction:
-                transaction.update_fiserv_transaction(final_result)
+                transaction.update_fiserv_transaction(final_result, pos_data=pos_data)
                 _logger.info(
                     'Fiserv: transacción actualizada tras Query (id ITD=%s, driver=provider)',
                     tid_key,
