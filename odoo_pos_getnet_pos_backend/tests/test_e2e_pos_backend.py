@@ -66,6 +66,16 @@ class TestE2EPosBackendGetnet(TransactionCase):
             'payment_provider_id': cls.provider.id,
         })
         cls.local = cls.env['pos_backend.local'].create({'name': 'Local E2E'})
+        # Desde T2 de pos_backend el tipo de pedido es obligatorio para mandar
+        # a cobrar, y el pedido nace con él si el local ofrece uno solo (lo
+        # mismo que `dar_tipo_de_pedido` de los tests de pos_backend). Sin
+        # esto, los catorce tests de abajo cortaban en el armado.
+        if 'order_type_ids' in cls.local._fields:
+            Tipo = cls.env['sale.order.type'].sudo()
+            vals = {'name': 'Tipo de pedido Local E2E'}
+            if 'company_id' in Tipo._fields:
+                vals['company_id'] = (cls.local.company_id or cls.env.company).id
+            cls.local.order_type_ids = [(6, 0, Tipo.create(vals).ids)]
         cls.box = cls.env['pos_backend.box'].create(
             {'name': 'Caja E2E', 'local_id': cls.local.id})
         journal = cls.env['account.journal'].create({
