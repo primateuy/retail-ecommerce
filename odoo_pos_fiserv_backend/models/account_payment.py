@@ -373,67 +373,100 @@ class AccountPayment(models.Model):
             )
         return prov
 
-    def _fiserv_compute_tax_amount_cents(self):
+    def _fiserv_tax_invoices_data(self):
         """
-        Calcula el TaxAmount (IVA real) en centavos para el payload ITD.
-
-        Reglas (petición del cliente):
-        - Sin facturas asociadas o más de 1 factura → 0 (exento / no aplica).
-        - Exactamente 1 factura → IVA prorrateado por la proporción
-          (monto_pago / total_factura) × impuesto_factura.
+        Datos de la(s) factura(s) del cobro para calcular la devolución de impuestos ITD.
 
         Facturas en orden de prioridad:
         1. ``fiserv_source_invoice_ids`` (seleccionadas en el wizard de pago).
         2. ``reconciled_invoice_ids`` (si el pago ya está reconciliado).
 
-        Nota: ``TaxAmount`` es distinto de ``TaxRefund``. ``TaxAmount`` es el
-        IVA real de la operación; ``TaxRefund`` es la devolución Ley 17.934.
-
         Returns:
-            str: TaxAmount en centavos (monto × 100) como cadena. ITD espera
-            el campo en string.
+            list[dict]: entradas para ``fiserv_utils.fiserv_tax_refund_values``.
         """
         self.ensure_one()
         invoices = self.fiserv_source_invoice_ids or self.reconciled_invoice_ids
-        if len(invoices) != 1:
-            return '0'
-        invoice = invoices[0]
-        tax_amount = invoice.amount_tax
-        if not tax_amount or invoice.amount_total == 0:
-            return '0'
-        ratio = self.amount / invoice.amount_total
-        tax_on_payment = ratio * tax_amount
-        return str(int(round(tax_on_payment * 100)))
+        data = []
+        for invoice in invoices:
+            partner = invoice.partner_id.commercial_partner_id
+            id_type = (
+                partner.l10n_latam_identification_type_id
+                if 'l10n_latam_identification_type_id' in partner._fields
+                else False
+            )
+            is_rut = bool(id_type) and bool(
+                id_type.is_vat
+                or ('check_type' in id_type._fields and id_type.check_type == 'vat')
+            )
+            taxable = sum(
+                line.price_subtotal
+                for line in invoice.invoice_line_ids
+                if line.display_type == 'product'
+                and any(tax.amount > 0 for tax in line.tax_ids)
+            )
+            data.append({
+                'same_currency': invoice.currency_id == self.currency_id,
+                'amount_total': invoice.amount_total,
+                'amount_tax': invoice.amount_tax,
+                'amount_taxable': taxable,
+                'is_eticket': (
+                    'cfe_type' in invoice._fields and str(invoice.cfe_type or '') == '101'
+                ),
+                'is_rut': is_rut,
+            })
+        return data
+
+    def _fiserv_tax_refund_values(self, provider=None):
+        """
+        ``TaxRefund`` (código de ley), ``TaxAmount`` (IVA) y ``TaxableAmount`` (gravado)
+        del cobro, según la especificación ITD v3.5 (pág. 11-13 y tabla pág. 80).
+
+        Args:
+            provider (payment.provider|None): Proveedor Fiserv; de él sale la ley
+                (``fiserv_tax_refund_law``). Sin proveedor se usa la Ley 19.210.
+
+        Returns:
+            dict: ``{'TaxRefund': int, 'TaxAmount': str, 'TaxableAmount': str}``.
+        """
+        from odoo.addons.odoo_pos_fiserv_core.models.fiserv_utils import (
+            fiserv_tax_refund_values,
+        )
+
+        self.ensure_one()
+        law = provider.sudo().fiserv_tax_refund_law if provider else '1'
+        return fiserv_tax_refund_values(self.amount, law, self._fiserv_tax_invoices_data())
+
+    def _fiserv_compute_tax_amount_cents(self):
+        """
+        TaxAmount (IVA prorrateado) en centavos, como cadena.
+
+        Se mantiene por compatibilidad (lo usa el builder de ``odoo_pos_fiserv_pos``);
+        delega en ``_fiserv_tax_refund_values``.
+        """
+        self.ensure_one()
+        return self._fiserv_tax_refund_values(self._fiserv_tax_provider())['TaxAmount']
 
     def _fiserv_compute_tax_refund_cents(self):
         """
-        Calcula el TaxRefund en centavos para el payload ITD.
+        Código ``TaxRefund`` (ley) para el payload ITD.
 
-        Reglas:
-        - Sin facturas asociadas o más de 1 factura → 0 (exento).
-        - Exactamente 1 factura → (monto_pago / total_factura) × impuesto_factura.
-
-        Las facturas se buscan en orden de prioridad:
-        1. fiserv_source_invoice_ids (llenado por el wizard de registro de pago)
-        2. reconciled_invoice_ids (si el pago ya está reconciliado)
+        El nombre es histórico: hasta 3732 devolvía el IVA en centavos, que no es un
+        código válido de la tabla TaxRefund (espec. ITD v3.5 pág. 80). Se mantiene el
+        nombre por compatibilidad con ``odoo_pos_fiserv_pos``.
 
         Returns:
-            int: TaxRefund en centavos (monto × 100).
+            int: Código de ley (0 si no aplica devolución).
         """
         self.ensure_one()
-        # Buscar facturas asociadas en orden de prioridad
-        invoices = self.fiserv_source_invoice_ids or self.reconciled_invoice_ids
-        if len(invoices) != 1:
-            return 0
-        invoice = invoices[0]
-        # Monto total de impuestos de la factura
-        tax_amount = invoice.amount_tax
-        if not tax_amount or invoice.amount_total == 0:
-            return 0
-        # Proporción: (monto del pago / total de la factura) × impuesto de la factura
-        ratio = self.amount / invoice.amount_total
-        tax_refund = ratio * tax_amount
-        return int(round(tax_refund * 100))
+        return self._fiserv_tax_refund_values(self._fiserv_tax_provider())['TaxRefund']
+
+    def _fiserv_tax_provider(self):
+        """Proveedor Fiserv del pago para leer la ley; vacío si no se puede resolver."""
+        self.ensure_one()
+        try:
+            return self._fiserv_backend_fiserv_provider()
+        except Exception:  # noqa: BLE001 - sin proveedor resoluble se usa la ley por defecto
+            return self.env['payment.provider']
 
     def _fiserv_must_run_terminal_before_post(self):
         """

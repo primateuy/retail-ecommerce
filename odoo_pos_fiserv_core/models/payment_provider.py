@@ -20,6 +20,8 @@ from datetime import datetime
 from odoo import _, fields, models
 from odoo.exceptions import UserError
 
+from .fiserv_utils import FISERV_TAX_REFUND_LAWS
+
 _logger = logging.getLogger(__name__)
 
 
@@ -59,6 +61,14 @@ class PaymentProvider(models.Model):
         comodel_name='fiserv.pos.terminal',
         inverse_name='payment_provider_id',
         string='Terminales (PosID)',
+    )
+    fiserv_tax_refund_law = fields.Selection(
+        selection=FISERV_TAX_REFUND_LAWS,
+        string='Ley de devolución de impuestos',
+        default='1',
+        help='Código TaxRefund (tabla de la especificación ITD) que se manda cuando el '
+        'cobro corresponde a un e-Ticket de consumidor final. A una e-Factura (cliente '
+        'con RUT) o a un cobro sin una única factura siempre se le manda 0.',
     )
 
     def _ensure_payment_method_line(self, allow_create=True):
@@ -519,6 +529,9 @@ class PaymentProvider(models.Model):
         currency_code = '840' if currency_name == 'USD' else '858'
         inv_num = self._fiserv_ref_invoice_account_payment(account_payment)
         pos_id = self._fiserv_resolve_pos_id_account_payment(account_payment)
+        # TaxRefund = código de ley, TaxAmount = IVA, TaxableAmount = gravado
+        # (espec. ITD v3.5 pág. 11-13 y 80). Lo calcula el pago contable.
+        tax = account_payment._fiserv_tax_refund_values(self)
 
         return {
             'PosID': pos_id,
@@ -531,9 +544,9 @@ class PaymentProvider(models.Model):
             'Quotas': 99,
             'Plan': 99,
             'Currency': currency_code,
-            'TaxRefund': account_payment._fiserv_compute_tax_refund_cents(),
-            'TaxAmount': account_payment._fiserv_compute_tax_amount_cents(),
-            'TaxableAmount': str(amount_cents),
+            'TaxRefund': tax['TaxRefund'],
+            'TaxAmount': tax['TaxAmount'],
+            'TaxableAmount': tax['TaxableAmount'],
             'InvoiceAmount': str(amount_cents),
             'InvoiceNumber': inv_num,
             'Installments': 1,

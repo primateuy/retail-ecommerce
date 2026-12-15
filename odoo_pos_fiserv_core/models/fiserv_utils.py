@@ -56,6 +56,66 @@ FISERV_ITD_RC_VOID_SHOULD_REFUND = ('109', '110')
 # Mismo remedio que con RC 109/110: re-ejecutar como processFinancialPurchaseRefund.
 FISERV_POS_RC_VOID_NEEDS_REFUND_AFTER_QUERY = ('21', '25')
 
+# Tabla «TaxRefund» de la especificación ITD v3.5 (pág. 80): ``TaxRefund`` es el
+# CÓDIGO de la ley de devolución (Int), no un monto. El monto de IVA va en
+# ``TaxAmount`` y la base gravada en ``TaxableAmount`` (pág. 11-13).
+FISERV_TAX_REFUND_LAWS = [
+    ('0', 'No hubo devolución de impuesto'),
+    ('1', 'Devolución IVA - Ley 19.210'),
+    ('2', 'Devolución IMESI - Ley 18.083'),
+    ('3', 'Devolución AFAM - Ley 18.910'),
+    ('4', 'Devolución IVA - Ley 17.934'),
+    ('5', 'Reintegro IRPF - Ley 18.999'),
+]
+
+
+def fiserv_tax_refund_values(amount, law, invoices):
+    """
+    Calcula ``TaxRefund`` / ``TaxAmount`` / ``TaxableAmount`` del payload ITD.
+
+    Especificación ITD v3.5: pág. 11-13 (campos de processFinancialPurchase), pág. 80
+    (tabla TaxRefund) y FAQ 5, pág. 87 (la devolución exige ley + InvoiceNumber).
+
+    Reglas:
+    - ``TaxRefund`` es el código de ley (Int). Se manda la ley configurada sólo si el
+      cobro corresponde a **una** factura con IVA, en la misma moneda, que es
+      e-Ticket (101) a un cliente que no factura con RUT (Ley 19.210: consumidor
+      final). Si no, ``0``. La financiera decide además por la tarjeta (sólo débito).
+    - ``TaxAmount``: IVA de la factura prorrateado por el importe cobrado (centavos).
+    - ``TaxableAmount``: base gravada de la factura (líneas con impuesto > 0)
+      prorrateada (centavos). Sin una factura utilizable se mantiene el
+      comportamiento previo: ``TaxableAmount`` = ``Amount`` y ``TaxAmount`` = ``0``.
+
+    Args:
+        amount (float): Importe del cobro en la moneda del pago.
+        law (str|int): Código de ley configurado en el proveedor (tabla pág. 80).
+        invoices (list[dict]): Una entrada por factura con las claves
+            ``same_currency`` (bool), ``amount_total``, ``amount_tax``,
+            ``amount_taxable`` (float), ``is_eticket`` y ``is_rut`` (bool).
+
+    Returns:
+        dict: ``{'TaxRefund': int, 'TaxAmount': str, 'TaxableAmount': str}``.
+    """
+    amount_cents = int(round((amount or 0.0) * 100))
+    values = {'TaxRefund': 0, 'TaxAmount': '0', 'TaxableAmount': str(amount_cents)}
+    if len(invoices or []) != 1:
+        return values
+    inv = invoices[0]
+    if not inv.get('same_currency') or not inv.get('amount_total'):
+        return values
+    ratio = (amount or 0.0) / inv['amount_total']
+    values['TaxAmount'] = str(int(round(ratio * (inv.get('amount_tax') or 0.0) * 100)))
+    values['TaxableAmount'] = str(int(round(ratio * (inv.get('amount_taxable') or 0.0) * 100)))
+    try:
+        law_code = int(str(law or '0').strip())
+    except (TypeError, ValueError):
+        law_code = 0
+    if law_code not in range(0, 6):
+        law_code = 0
+    if inv.get('is_eticket') and not inv.get('is_rut') and inv.get('amount_tax'):
+        values['TaxRefund'] = law_code
+    return values
+
 
 def fiserv_void_response_needs_refund_fallback(original_data, query_result):
     """
