@@ -17,8 +17,8 @@ import requests
 
 from datetime import datetime
 
-from odoo import _, fields, models
-from odoo.exceptions import UserError
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError, ValidationError
 
 from .fiserv_utils import FISERV_TAX_REFUND_LAWS
 
@@ -70,6 +70,30 @@ class PaymentProvider(models.Model):
         'cobro corresponde a un e-Ticket de consumidor final. A una e-Factura (cliente '
         'con RUT) o a un cobro sin una única factura siempre se le manda 0.',
     )
+    fiserv_plan = fields.Integer(
+        string='Plan',
+        default=0,
+        help='Número de plan que se manda en cada cobro (processFinancialPurchase). '
+        'La especificación ITD indica 0 por defecto; otro valor sólo si la financiera '
+        'lo asignó por contrato.',
+    )
+    fiserv_quotas = fields.Integer(
+        string='Cuotas',
+        default=1,
+        help='Cantidad de cuotas que se manda en cada cobro. Si el pinpad permite '
+        'elegir cuotas, se respetan las que informe la tarjeta al confirmar.',
+    )
+
+    @api.constrains('fiserv_plan', 'fiserv_quotas')
+    def _check_fiserv_plan_quotas(self):
+        """Plan no negativo y al menos una cuota (espec. ITD v3.5 pág. 11-12)."""
+        for prov in self:
+            if prov.code != 'fiserv':
+                continue
+            if prov.fiserv_plan < 0:
+                raise ValidationError(_('El plan Fiserv no puede ser negativo.'))
+            if prov.fiserv_quotas < 1:
+                raise ValidationError(_('La cantidad de cuotas Fiserv debe ser al menos 1.'))
 
     def _ensure_payment_method_line(self, allow_create=True):
         """
@@ -532,6 +556,7 @@ class PaymentProvider(models.Model):
         # TaxRefund = código de ley, TaxAmount = IVA, TaxableAmount = gravado
         # (espec. ITD v3.5 pág. 11-13 y 80). Lo calcula el pago contable.
         tax = account_payment._fiserv_tax_refund_values(self)
+        quotas = self.fiserv_quotas if self.fiserv_quotas and self.fiserv_quotas > 0 else 1
 
         return {
             'PosID': pos_id,
@@ -541,15 +566,17 @@ class PaymentProvider(models.Model):
             'UserId': str(self.env.user.id),
             'TransactionDateTimeyyyyMMddHHmmssSSS': self.get_formatted_timestamp(),
             'Amount': str(amount_cents),
-            'Quotas': 99,
-            'Plan': 99,
+            # Plan 0 / 1 cuota por defecto (espec. pág. 11 y FAQ 18 pág. 88);
+            # antes 99/99, que no son valores de la especificación.
+            'Quotas': quotas,
+            'Plan': self.fiserv_plan or 0,
             'Currency': currency_code,
             'TaxRefund': tax['TaxRefund'],
             'TaxAmount': tax['TaxAmount'],
             'TaxableAmount': tax['TaxableAmount'],
             'InvoiceAmount': str(amount_cents),
             'InvoiceNumber': inv_num,
-            'Installments': 1,
+            'Installments': quotas,
             'TicketNumber': '',
             'NeedToReadCard': True,
         }

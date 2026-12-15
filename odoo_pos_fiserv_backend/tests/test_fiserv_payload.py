@@ -103,3 +103,50 @@ class TestFiservPurchaseTaxRefund(FiservPayloadCase):
         self.assertEqual(data['TaxRefund'], 0)
         self.assertEqual(data['TaxAmount'], '0')
         self.assertEqual(data['TaxableAmount'], '10000')
+
+
+@tagged('post_install', '-at_install', 'fiserv_3732')
+class TestFiservPurchasePlanQuotas(FiservPayloadCase):
+    """Plan y cuotas (espec. ITD v3.5 pág. 11-12; FAQ 18 pág. 88: «el plan por defecto es 0»)."""
+
+    def _confirm(self, purchase, query=None):
+        from odoo.addons.odoo_pos_fiserv_core.models.fiserv_utils import (
+            _fiserv_build_confirm_financial_purchase_payload,
+        )
+        return _fiserv_build_confirm_financial_purchase_payload(
+            purchase, query or {'ResponseCode': '12', 'Quota': '00', 'Acquirer': 8, 'Issuer': 34},
+            '27931', self.provider)
+
+    def test_por_defecto_plan_0_y_una_cuota(self):
+        """Proveedor nuevo: Plan 0 y Quotas 1 en compra y confirm (antes 99/99)."""
+        inv = self._invoice('101', rut=False)
+        purchase = self._purchase(self._payment(inv))
+        self.assertEqual(purchase['Plan'], 0)
+        self.assertEqual(purchase['Quotas'], 1)
+        self.assertEqual(purchase['Installments'], 1)
+        confirm = self._confirm(purchase)
+        self.assertEqual(confirm['Plan'], 0)
+        self.assertEqual(confirm['Quotas'], 1)
+
+    def test_plan_y_cuotas_configurables(self):
+        """Plan/cuotas por contrato con la financiera: salen del proveedor."""
+        self.provider.write({'fiserv_plan': 3, 'fiserv_quotas': 6})
+        inv = self._invoice('101', rut=False)
+        purchase = self._purchase(self._payment(inv))
+        self.assertEqual((purchase['Plan'], purchase['Quotas']), (3, 6))
+        self.assertEqual(self._confirm(purchase)['Plan'], 3)
+
+    def test_cuotas_elegidas_en_pinpad_se_respetan(self):
+        """Si el Query trae cuotas elegidas en el pinpad, el confirm las manda."""
+        inv = self._invoice('101', rut=False)
+        purchase = self._purchase(self._payment(inv))
+        confirm = self._confirm(purchase, {'ResponseCode': '12', 'Quota': '03'})
+        self.assertEqual(confirm['Quotas'], 3)
+
+    def test_valores_invalidos_rechazados(self):
+        """Plan negativo o cero cuotas no se pueden guardar."""
+        from odoo.exceptions import ValidationError
+        with self.assertRaises(ValidationError):
+            self.provider.write({'fiserv_quotas': 0})
+        with self.assertRaises(ValidationError):
+            self.provider.write({'fiserv_plan': -1})

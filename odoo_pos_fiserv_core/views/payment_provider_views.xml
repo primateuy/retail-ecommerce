@@ -14,6 +14,8 @@
                         <field name="fiserv_branch"/>
                         <field name="fiserv_client_app_id" required="code == 'fiserv'"/>
                         <field name="fiserv_tax_refund_law"/>
+                        <field name="fiserv_plan"/>
+                        <field name="fiserv_quotas"/>
                     </group>
                 </group>
                 <xpath expr="//sheet/notebook" position="inside">
