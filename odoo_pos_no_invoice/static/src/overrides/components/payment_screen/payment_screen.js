@@ -6,6 +6,29 @@ import { ConnectionLostError } from "@web/core/network/rpc_service";
 
 patch(PaymentScreen.prototype, {
     /**
+     * Guarda en la orden el saldo de cada tarjeta de lealtad ANTES de enviarla
+     * (ticket 3736). El recibo calcula «Puntos Acumulados» y «Nuevo Total» desde
+     * este saldo, así da lo mismo si el push ya actualizó el caché o no (caja sin
+     * conexión). Sólo lee: no toca el cálculo ni el guardado de puntos.
+     * Va en validateOrder y no en _finalizeValidation porque otros módulos
+     * reimplementan _finalizeValidation sin llamar a super.
+     */
+    async validateOrder(isForceValidate) {
+        const order = this.currentOrder;
+        if (order && order.couponPointChanges) {
+            const antes = {};
+            for (const pe of Object.values(order.couponPointChanges)) {
+                if (!pe || antes[pe.coupon_id] !== undefined) {
+                    continue;
+                }
+                const card = this.pos.couponCache?.[pe.coupon_id];
+                antes[pe.coupon_id] = card ? card.balance : 0;
+            }
+            order._forumPuntosAntes = antes;
+        }
+        return super.validateOrder(...arguments);
+    },
+    /**
      * Finaliza la validación de la orden POS
      * 
      * Este método sobrescribe el método estándar para manejar la facturación

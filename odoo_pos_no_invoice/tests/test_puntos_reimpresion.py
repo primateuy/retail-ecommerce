@@ -51,6 +51,25 @@ class TestPuntosReimpresion(TransactionCase):
         self.assertEqual(puntos['canjeados'], 0)
         self.assertFalse(puntos['es_devolucion'])
 
+    def test_canje_trae_saldo_antes_y_despues(self):
+        """Ticket 3736 (08/12/2026): la clienta tenía 447, canjeó 447 y generó 51.
+
+        Regresión del dato del servidor. El error del ticket («Nuevo Total −396») estaba en
+        el JS y la plantilla del recibo; su contraprueba es tests/js/test_puntos_ticket.mjs.
+        """
+        orden = self._orden()
+        tarjeta = self._tarjeta(447, 51)
+        producto = self.env['product.product'].create({'name': 'Canje (test 3736)', 'type': 'service'})
+        self.env['pos.order.line'].create({
+            'order_id': orden.id, 'product_id': producto.id, 'full_product_name': producto.name,
+            'qty': 1, 'price_unit': -2000.0, 'price_subtotal': -2000.0, 'price_subtotal_incl': -2000.0,
+            'coupon_id': tarjeta.id, 'points_cost': 447,
+        })
+        puntos = orden._forum_puntos_del_ticket()
+        self.assertEqual((puntos['antes'], puntos['despues']), (447, 51))
+        self.assertEqual((puntos['canjeados'], puntos['generados']), (447, 51))
+        self.assertFalse(puntos['es_devolucion'])
+
     def test_devolucion(self):
         orden = self._orden(monto=-1800.0)
         self._tarjeta(234, 216)

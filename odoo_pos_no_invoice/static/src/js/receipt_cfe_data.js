@@ -478,6 +478,7 @@ patch(OrderReceipt.prototype, {
         let liveLoyaltyStats = [];
         let liveDeductedPoints = [];
         let loyaltyCurrentBalance = null;
+        let loyaltyPreviousBalance = null;
         let pointsLost = 0;
         let loyaltyVisible = false;
         try {
@@ -488,16 +489,35 @@ patch(OrderReceipt.prototype, {
             liveDeductedPoints = this.state.deductedPoints || [];
             const deductedEntry = liveDeductedPoints[0];
             pointsLost = deductedEntry?.lostPoint || 0;
-            // Saldo de puntos del cliente ya reflejando este pedido: en venta normal
-            // sale de loyaltyStats (balance - spent - points_lost, fórmula que ya
-            // usaba el template); en reembolso/mixto sale directo de
-            // deductLoyaltyPoints() (newPoint).
+            // Saldo anterior y saldo nuevo de la tarjeta (ticket 3736).
+            // `balance` es el saldo del caché, que el push de la orden pisa con el saldo
+            // ya actualizado (_postPushOrderResolve de pos_loyalty): al imprimir después
+            // del push es el saldo POSTERIOR a la venta. La fórmula vieja,
+            // `balance - spent`, restaba dos veces lo canjeado: 447 canjeados y 51
+            // generados imprimían «Acumulados 0 · Nuevo Total −396» en vez de 447 y 51.
+            // Para no depender de si el push terminó (caja sin conexión), validateOrder
+            // guarda en la orden el saldo de cada tarjeta ANTES de enviarla
+            // (_forumPuntosAntes, payment_screen.js) y, si está, se cuenta desde ahí.
+            // En reembolso/mixto sale directo de deductLoyaltyPoints() (newPoint).
             const normalLoyalty = liveLoyaltyStats[0];
-            loyaltyCurrentBalance = isRefundOrMixedOrder
-                ? parseFloat(deductedEntry?.newPoint ?? 0)
-                : (normalLoyalty?.points
-                    ? (normalLoyalty.points.balance - normalLoyalty.points.spent - pointsLost)
-                    : null);
+            if (isRefundOrMixedOrder) {
+                loyaltyCurrentBalance = parseFloat(deductedEntry?.newPoint ?? 0);
+            } else if (normalLoyalty?.points) {
+                const pts = normalLoyalty.points;
+                const antes = order?._forumPuntosAntes?.[normalLoyalty.couponId];
+                const redondear = (x) => parseFloat(x.toFixed(2));
+                if (antes !== undefined && antes !== null && pts.balance === antes) {
+                    // El push no actualizó el caché (caja sin conexión): se cuenta
+                    // desde el saldo guardado antes de enviar la orden.
+                    loyaltyPreviousBalance = antes;
+                    loyaltyCurrentBalance = redondear(antes + pts.won - pts.spent - pointsLost);
+                } else {
+                    // El push ya dejó en el caché el saldo real del servidor (aunque
+                    // el caché previo estuviera viejo por compras en otra caja).
+                    loyaltyPreviousBalance = redondear(pts.balance - pts.won + pts.spent);
+                    loyaltyCurrentBalance = redondear(pts.balance - pointsLost);
+                }
+            }
 
             // Reimpresión (Forum, 2026-11-20): la orden viva de la caja es OTRA —la nueva—,
             // así que sus puntos no sirven (salían vacíos o, peor, los de la venta en curso).
@@ -516,6 +536,7 @@ patch(OrderReceipt.prototype, {
                 liveDeductedPoints = [];
                 pointsLost = 0;
                 loyaltyCurrentBalance = null;
+                loyaltyPreviousBalance = null;
                 isRefundOrMixedOrder = false;
                 partnerCategoryIds = p.partner_category_ids || [];
                 if (p.card_id) {
@@ -528,7 +549,8 @@ patch(OrderReceipt.prototype, {
                         liveLoyaltyStats = [{points: {
                             won: p.generados, spent: p.canjeados, balance: p.despues, total: p.despues,
                         }}];
-                        loyaltyCurrentBalance = p.despues - p.canjeados;
+                        loyaltyCurrentBalance = p.despues;
+                        loyaltyPreviousBalance = p.antes;
                     }
                 }
             }
@@ -577,6 +599,7 @@ patch(OrderReceipt.prototype, {
                 loyaltyStats: liveLoyaltyStats,
                 loyalty_is_refund: isRefundOrMixedOrder,
                 loyalty_current_balance: loyaltyCurrentBalance,
+                loyalty_previous_balance: loyaltyPreviousBalance,
             },
             order: order,
             receipt: this.props.data,

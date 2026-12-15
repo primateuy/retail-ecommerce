@@ -352,7 +352,7 @@
                             </t>
                             <t t-else="">
                                 <t t-if="loyalty and loyalty.points">
-                                    Puntos Acumulados: <t t-esc="loyalty.points.balance - loyalty.points.won"/>
+                                    Puntos Acumulados: <t t-esc="props.data.loyalty_previous_balance !== null and props.data.loyalty_previous_balance !== undefined ? props.data.loyalty_previous_balance : loyalty.points.balance - loyalty.points.won + loyalty.points.spent"/>
                                 </t>
                                 <br/>
                                 <t t-if="loyalty and loyalty.points.won > 0">
