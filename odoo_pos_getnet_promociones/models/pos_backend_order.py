@@ -236,25 +236,56 @@ class PosBackendOrder(models.Model):
             vals = []
             for linea in devolucion.line_ids.filtered(
                     lambda l: l.original_order_line_id and not l.getnet_promocion_id):
-                unitario = linea.price_unit * (1 - linea.discount / 100)
-                if not unitario:
-                    continue
-                vals.append({
-                    'order_id': devolucion.id,
-                    'product_id': promocion.producto_descuento_id.id,
-                    'description': _('Promoción %(promo)s (devolución de %(producto)s)',
-                                     promo=promocion.name,
-                                     producto=linea.description or linea.product_id.name),
+                premio = devolucion._getnet_vals_promocion_devuelta(promocion, {
+                    'price_unit': linea.price_unit,
+                    'discount': linea.discount,
+                    'description': linea.description,
+                    'product_id': linea.product_id.id,
                     'quantity': linea.quantity,
-                    'qty_to_deliver': 0.0,
-                    'price_unit': -unitario * promocion.porcentaje / 100,
                     'tax_ids': [(6, 0, linea.tax_ids.ids)],
-                    'is_reward_line': True,
-                    'getnet_promocion_id': promocion.id,
                 })
+                if premio:
+                    vals.append(dict(premio, order_id=devolucion.id))
             Line.sudo().with_context(pos_backend_authorized=True,
                                      getnet_promo_interno=True).create(vals)
         return devolucion
+
+    def _getnet_vals_promocion_devuelta(self, promocion, linea):
+        """La parte de la promoción de una línea devuelta, o None.
+
+        `linea` son los valores de la línea de devolución (cantidad
+        negativa). La usa la devolución real y su vista previa: una sola
+        cuenta para las dos.
+        """
+        unitario = linea['price_unit'] * (1 - (linea.get('discount') or 0.0) / 100)
+        if not unitario:
+            return None
+        return {
+            'product_id': promocion.producto_descuento_id.id,
+            'description': _('Promoción %(promo)s (devolución de %(producto)s)',
+                             promo=promocion.name,
+                             producto=linea.get('description') or self.env[
+                                 'product.product'].browse(linea['product_id']).name),
+            'quantity': linea['quantity'],
+            'qty_to_deliver': 0.0,
+            'price_unit': -unitario * promocion.porcentaje / 100,
+            'tax_ids': linea['tax_ids'],
+            'is_reward_line': True,
+            'getnet_promocion_id': promocion.id,
+        }
+
+    def _get_refund_preview_line_vals(self, line_specs):
+        """La vista previa lleva la misma parte de la promoción que la real."""
+        lineas = super()._get_refund_preview_line_vals(line_specs)
+        promocion = self._getnet_promocion_de_origen()
+        if not promocion:
+            return lineas
+        premios = []
+        for linea in lineas:
+            vals = self._getnet_vals_promocion_devuelta(promocion, linea)
+            if vals:
+                premios.append(vals)
+        return lineas + premios
 
     def _prepare_return_invoice_line_vals(self, line):
         vals = super()._prepare_return_invoice_line_vals(line)
