@@ -1235,14 +1235,112 @@ class PaymentTransaction(models.Model):
             _fiserv_build_confirm_financial_purchase_payload,
             _fiserv_card_data_ready_for_confirm,
             _fiserv_http_post_confirm_financial_purchase,
+            fiserv_itd_cancel_financial_purchase,
         )
 
         payment_method.ensure_one()
         result = {}
         # Tras RC=12 solo se confirma una vez; ITD continúa el flujo hacia aprobación o error
         confirm_after_card_read_done = False
+        # ¿El pinpad leyó la tarjeta (RC 12)? Decide, al cerrar sin resultado, entre
+        # cancelar (no llegó al sello) y reversar (FAQ 3-4, pág. 86-87).
+        card_read = False
+        # Consultas sin resultado final desde la lectura: si no llega en
+        # ``max_after_read`` consultas (~5 min, el máximo de ITD) se reversa (FAQ 4: «el
+        # sistema de cajas debe generar un reverso cuando no obtiene una respuesta de ITD,
+        # siempre y cuando ya se haya obtenido la lectura de tarjeta»).
+        polls_after_read = 0
+        max_after_read = 75
+        # Consultas seguidas sin respuesta útil (error de red, o 999/-100 con la tarjeta
+        # leída) antes de cerrar.
+        query_errors = 0
+        max_query_errors = 3
+        max_reverse_tries = 3
         max_iterations = 900
         iteration = 0
+
+        def _close_without_result(reason):
+            """Cierra una operación sin resultado final: cancel sin tarjeta, reverso con tarjeta."""
+            if not card_read:
+                _logger.warning(
+                    'Fiserv ITD: %s sin lectura de tarjeta (tx=%s). Cancelación...',
+                    reason,
+                    transaction_id,
+                )
+                try:
+                    cancel_result = fiserv_itd_cancel_financial_purchase(
+                        base_url_endpoint, query_data
+                    )
+                except Exception as cancel_err:
+                    _logger.exception('Fiserv: fallo en cancelFinancialPurchase: %s', cancel_err)
+                    cancel_result = {'ResponseCode': '999', 'msg': str(cancel_err)}
+                if str(cancel_result.get('ResponseCode', '999')).strip() == '0':
+                    return {
+                        'ResponseCode': '11',
+                        'msg': 'Tiempo de transacción excedido, envíe datos nuevamente.',
+                        'TransactionId': transaction_id,
+                        'RemainingExpirationTime': 0.0,
+                        'timeout_error': True,
+                        'cancel_processed': True,
+                        'cancel_success': True,
+                        'reverse_processed': False,
+                    }
+                # Cancel rechazado (p. ej. 999: la tarjeta se leyó en el medio): no se
+                # sabe si llegó al sello, se reversa.
+                _logger.warning(
+                    'Fiserv: cancel no aceptado para %s (%s); se reversa.',
+                    transaction_id,
+                    cancel_result.get('ResponseCode'),
+                )
+            else:
+                _logger.warning(
+                    'Fiserv ITD: %s con la tarjeta leída (tx=%s). Reversión...',
+                    reason,
+                    transaction_id,
+                )
+            reverse_result = {}
+            for attempt in range(1, max_reverse_tries + 1):
+                try:
+                    reverse_result = payment_method.processFinancialReverse(
+                        query_data, base_url_endpoint
+                    )
+                except Exception as rev_err:
+                    _logger.exception(
+                        'Fiserv: fallo en processFinancialReverse (%s/%s): %s',
+                        attempt,
+                        max_reverse_tries,
+                        rev_err,
+                    )
+                    reverse_result = {'ResponseCode': '999', 'msg': str(rev_err)}
+                _logger.info('Resultado de reversión: %s', pprint.pformat(reverse_result))
+                if str(reverse_result.get('ResponseCode')).strip() == '0':
+                    break
+                if attempt < max_reverse_tries:
+                    sleep(4)
+            closed = {
+                'ResponseCode': '11',
+                'msg': 'Tiempo de transacción excedido, envíe datos nuevamente.',
+                'TransactionId': transaction_id,
+                'RemainingExpirationTime': 0.0,
+                'timeout_error': True,
+                'reverse_processed': True,
+            }
+            if str(reverse_result.get('ResponseCode')).strip() == '0':
+                closed['reverse_success'] = True
+                closed['reverse_msg'] = 'Reversión procesada exitosamente'
+            else:
+                closed['reverse_success'] = False
+                closed['reverse_msg'] = reverse_result.get('msg', 'Error en reversión')
+                if card_read:
+                    # Cobro posiblemente aprobado y sin reverso: el usuario no debe
+                    # reintentar (sería un segundo cobro) sin verificar antes.
+                    closed['msg'] = _(
+                        'Resultado desconocido y el reverso no se pudo enviar. NO reintente '
+                        'el cobro: verifique en el terminal / con Fiserv si la tarjeta fue '
+                        'debitada (transacción %s).'
+                    ) % transaction_id
+            return closed
+
         while True:
             iteration += 1
             if iteration > max_iterations:
@@ -1251,25 +1349,47 @@ class PaymentTransaction(models.Model):
                     max_iterations,
                     transaction_id,
                 )
-                result = {
-                    'ResponseCode': '999',
-                    'msg': _(
-                        'Tiempo máximo de espera en consultas ITD agotado. '
-                        'Revise el pinpad o reintente.'
-                    ),
-                    'TransactionId': transaction_id,
-                }
+                result = _close_without_result(_('límite de consultas alcanzado'))
                 break
-            sleep(4)
-            query_data['TransactionDateTimeyyyyMMddHHmmssSSS'] = (
-                payment_method.get_formatted_timestamp()
-            )
-            _logger.info('>>>Intento Fiserv query>>>')
             try:
-                result = payment_method.processFinancialPurchaseQuery(query_data, base_url_endpoint)
-                _logger.info('Result: %s', pprint.pformat(result))
+                sleep(4)
+                query_data['TransactionDateTimeyyyyMMddHHmmssSSS'] = (
+                    payment_method.get_formatted_timestamp()
+                )
+                _logger.info('>>>Intento Fiserv query>>>')
+                try:
+                    result = payment_method.processFinancialPurchaseQuery(
+                        query_data, base_url_endpoint
+                    )
+                    _logger.info('Result: %s', pprint.pformat(result))
+                    response_code = str(result.get('ResponseCode', '999')).strip()
+                    query_failed = card_read and response_code in ('999', '-100')
+                except Exception as e:
+                    _logger.error(
+                        'Error en consulta Fiserv (tx=%s): %s', transaction_id, str(e)
+                    )
+                    result = {'ResponseCode': '999', 'error': str(e)}
+                    response_code = '999'
+                    query_failed = True
+                if query_failed:
+                    # Sin respuesta útil de ITD. Con la tarjeta leída, un 999/-100 es
+                    # «resultado desconocido» (FAQ 4), no un rechazo.
+                    query_errors += 1
+                    _logger.warning(
+                        'Fiserv ITD: consulta sin respuesta útil (%s/%s, tx=%s)',
+                        query_errors,
+                        max_query_errors,
+                        transaction_id,
+                    )
+                    if query_errors < max_query_errors:
+                        continue
+                    error = result.get('error')
+                    result = _close_without_result(_('sin respuesta de ITD'))
+                    if error:
+                        result['error'] = error
+                    break
+                query_errors = 0
 
-                response_code = str(result.get('ResponseCode', '999')).strip()
                 rt_raw = result.get('RemainingExpirationTime', False)
                 rt_num = None
                 if rt_raw is not False and rt_raw is not None and rt_raw != '':
@@ -1282,12 +1402,16 @@ class PaymentTransaction(models.Model):
                     original_purchase_data
                     and original_purchase_data.get('NeedToReadCard')
                 )
+                if response_code == '12':
+                    card_read = True
                 if (
                     need_read_card
                     and not confirm_after_card_read_done
                     and response_code == '12'
                     and _fiserv_card_data_ready_for_confirm(result)
                 ):
+                    # Un único intento de confirm, salga bien o no.
+                    confirm_after_card_read_done = True
                     confirm_payload = _fiserv_build_confirm_financial_purchase_payload(
                         original_purchase_data,
                         result,
@@ -1303,61 +1427,57 @@ class PaymentTransaction(models.Model):
                             base_url_endpoint,
                             confirm_payload,
                         )
-                        confirm_after_card_read_done = True
                         crc = str(conf.get('ResponseCode', '999')).strip()
                         if crc in ('999', '-100'):
-                            result = conf
-                            break
+                            # No se corta: la tarjeta ya está leída y la próxima consulta
+                            # equivale a confirmar con los datos originales (espec. pág.
+                            # 22, punto B). Cortar acá dejaba un cobro que el pinpad podía
+                            # aprobar marcado como error en Odoo.
+                            _logger.warning(
+                                'Fiserv ITD: confirm devolvió %s (tx=%s); se sigue '
+                                'consultando el resultado final.',
+                                crc,
+                                transaction_id,
+                            )
                     except Exception as conf_err:
                         _logger.exception(
-                            'Fiserv: fallo HTTP/JSON en processConfirmFinancialPurchase: %s',
+                            'Fiserv: fallo HTTP/JSON en processConfirmFinancialPurchase '
+                            '(tx=%s); se sigue consultando: %s',
+                            transaction_id,
                             conf_err,
                         )
-                        result = {
-                            'ResponseCode': '999',
-                            'msg': str(conf_err),
-                            'TransactionId': transaction_id,
-                        }
-                        break
 
                 if response_code not in ['10', '12']:
                     break
 
-                if response_code in ['10', '12'] and rt_num is not None and rt_num <= 0:
-                    _logger.warning(
-                        'Tiempo de transacción expirado para %s. Reversión...',
-                        transaction_id,
-                    )
-                    reverse_result = payment_method.processFinancialReverse(
-                        query_data, base_url_endpoint
-                    )
-                    _logger.info('Resultado de reversión: %s', pprint.pformat(reverse_result))
-                    result = {
-                        'ResponseCode': '11',
-                        'msg': 'Tiempo de transacción excedido, envíe datos nuevamente.',
-                        'TransactionId': transaction_id,
-                        'RemainingExpirationTime': 0.0,
-                        'timeout_error': True,
-                        'reverse_processed': True,
-                    }
-                    if reverse_result.get('ResponseCode') == '0':
-                        result['reverse_success'] = True
-                        result['reverse_msg'] = 'Reversión procesada exitosamente'
-                    else:
-                        result['reverse_success'] = False
-                        result['reverse_msg'] = reverse_result.get('msg', 'Error en reversión')
+                if card_read:
+                    # El vencimiento de ITD (RemainingExpirationTime) es para cuando NO
+                    # se lee la tarjeta (espec. pág. 50): con la tarjeta leída se ignora,
+                    # con cualquier código, y se reversa sólo si el resultado no llega en
+                    # ``max_after_read`` consultas.
+                    polls_after_read += 1
+                    if polls_after_read > max_after_read:
+                        result = _close_without_result(_('sin resultado tras la lectura'))
+                        break
+                elif rt_num is not None and rt_num <= 0:
+                    result = _close_without_result(_('tiempo de transacción expirado'))
                     break
-
+                _logger.info('>>>FIN Intento Fiserv query>>>')
             except Exception as e:
-                _logger.error('Error en bucle de consulta Fiserv: %s', str(e))
-                result = {
-                    'ResponseCode': '999',
-                    'msg': 'Error no determinado.',
-                    'TransactionId': transaction_id,
-                    'error': str(e),
-                }
+                # Falla inesperada del propio ciclo (no de ITD): con la tarjeta leída no se
+                # puede abandonar sin cerrar la operación.
+                _logger.exception('Error en bucle de consulta Fiserv (tx=%s): %s', transaction_id, e)
+                if card_read:
+                    result = _close_without_result(_('error interno'))
+                    result['error'] = str(e)
+                else:
+                    result = {
+                        'ResponseCode': '999',
+                        'msg': 'Error no determinado.',
+                        'TransactionId': transaction_id,
+                        'error': str(e),
+                    }
                 break
-            _logger.info('>>>FIN Intento Fiserv query>>>')
 
         return result
 

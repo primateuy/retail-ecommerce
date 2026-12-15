@@ -392,6 +392,46 @@ def _fiserv_build_confirm_financial_purchase_payload(
     }
 
 
+def fiserv_itd_cancel_financial_purchase(base_url_endpoint, query_data):
+    """
+    POST a ``cancelFinancialPurchase`` (espec. ITD v3.5 pág. 28-30).
+
+    Cancela una transacción iniciada en ITD. Con ``NeedToReadCard`` encendido es válida
+    hasta la confirmación (processConfirmFinancialPurchase o la segunda consulta tras
+    leer la tarjeta); después ITD responde 999. Se usa cuando la operación vence **sin**
+    lectura de tarjeta: no hubo nada que mandar al sello, así que no corresponde reverso
+    (FAQ 3-4, pág. 86-87).
+
+    Args:
+        base_url_endpoint (str): URL base ITD.
+        query_data (dict): PosID, SystemId, Branch, ClientAppId, UserId, fecha y
+            TransactionId (los mismos campos que pide la consulta).
+
+    Returns:
+        dict: Respuesta normalizada (``ResponseCode`` string).
+    """
+    endpoint = (base_url_endpoint or '').rstrip('/') + '/cancelFinancialPurchase'
+    payload = {
+        key: query_data[key]
+        for key in (
+            'PosID', 'SystemId', 'Branch', 'ClientAppId', 'UserId',
+            'TransactionDateTimeyyyyMMddHHmmssSSS', 'TransactionId',
+        )
+        if key in query_data
+    }
+    _logger.info('cancelFinancialPurchase request:\n%s', pprint.pformat(payload))
+    req = requests.post(
+        endpoint,
+        json=payload,
+        headers={'Content-Type': 'application/json'},
+        timeout=30,
+    )
+    response_json = req.json()
+    _fiserv_normalize_itd_http_response(response_json)
+    _logger.info('cancelFinancialPurchase Response:\n%s', pprint.pformat(response_json))
+    return response_json
+
+
 def _fiserv_http_post_confirm_financial_purchase(base_url_endpoint, confirm_data):
     """
     POST a processConfirmFinancialPurchase; normaliza ResponseCode/msg como el resto de ITD.
