@@ -882,7 +882,10 @@ class PosOrder(models.Model):
                             is_combo = True
                             break
                 receipt_data['orderlines'].append({
-                    'productName': line.name or (line.product_id.display_name if line.product_id else ''),
+                    # `pos.order.line.name` es el correlativo de la línea («PDV - SUCURSAL
+                    # X/5942»), no el producto: salía impreso así (ticket 3738).
+                    'productName': line.full_product_name or (
+                        line.product_id.display_name if line.product_id else ''),
                     'qty': line.qty,
                     'unitPrice': line.price_unit,
                     'price': line.price_subtotal_incl if hasattr(line, 'price_subtotal_incl') else line.price_subtotal,
