@@ -517,6 +517,73 @@ class AccountPayment(models.Model):
             if tx_orig.currency_id != self.currency_id:
                 raise UserError(_('La moneda del pago debe coincidir con la transacción original.'))
 
+        if self.payment_type == 'inbound':
+            self._fiserv_check_invoice_balance()
+
+    def _fiserv_check_invoice_balance(self):
+        """
+        No cobrar en el terminal más de lo que deben las facturas del pago.
+
+        Caso real (staging 09/12/2026): el pago 23338 cobró otra vez la factura 101-A-115,
+        que el 23337 ya había cobrado y posteado un minuto antes por el mismo importe.
+
+        Se descuenta del saldo lo ya cobrado en el terminal por otros pagos en borrador
+        de las mismas facturas (transacción aprobada sin «Confirmar» todavía, o cobro en
+        curso): eso todavía no bajó el saldo contable pero ya es plata del cliente. Un
+        «en curso» de hace más de ``FISERV_TERMINAL_LOCK_MINUTES`` no se descuenta (worker
+        caído). Dos cobros simultáneos de la misma factura los serializa
+        ``_fiserv_lock_charge_rows``.
+
+        Raises:
+            UserError: factura ya pagada, o importe mayor al saldo pendiente.
+        """
+        self.ensure_one()
+        invoices = self.fiserv_source_invoice_ids
+        if not invoices:
+            return
+        paid = invoices.filtered(
+            lambda inv: inv.payment_state in ('paid', 'in_payment', 'reversed')
+            or inv.currency_id.is_zero(inv.amount_residual)
+        )
+        if paid:
+            raise UserError(
+                _(
+                    'La factura %(facturas)s ya está pagada: no se puede cobrar otra vez en el '
+                    'terminal Fiserv.'
+                )
+                % {'facturas': ', '.join(paid.mapped('display_name'))}
+            )
+        if any(inv.currency_id != self.currency_id for inv in invoices):
+            return
+        others = self.sudo().search([
+            ('id', '!=', self.id),
+            ('state', '=', 'draft'),
+            ('fiserv_source_invoice_ids', 'in', invoices.ids),
+            ('currency_id', '=', self.currency_id.id),
+            '|',
+            '&',
+            ('fiserv_async_terminal_pending', '=', True),
+            ('write_date', '>=', self._fiserv_pending_limit()),
+            ('payment_transaction_id.state', '=', 'done'),
+        ])
+        residual = sum(invoices.mapped('amount_residual')) - sum(others.mapped('amount'))
+        if self.currency_id.compare_amounts(self.amount, residual) > 0:
+            raise UserError(
+                _(
+                    'El importe %(importe)s supera el saldo pendiente %(saldo)s de %(facturas)s'
+                    '%(otros)s. Revise el importe antes de cobrar en el terminal.'
+                )
+                % {
+                    'importe': self.currency_id.format(self.amount),
+                    'saldo': self.currency_id.format(max(residual, 0.0)),
+                    'facturas': ', '.join(invoices.mapped('display_name')),
+                    'otros': (
+                        _(' (descontando lo cobrado en %s)') % ', '.join(others.mapped('display_name'))
+                        if others else ''
+                    ),
+                }
+            )
+
     def fiserv_send_to_terminal(self):
         """
         Envía cobro o anulación por ticket a ITD (POST inicial).
@@ -619,14 +686,16 @@ class AccountPayment(models.Model):
 
     def _fiserv_lock_charge_rows(self):
         """
-        Serializa «Crear transacción» por terminal (PosID).
+        Serializa «Crear transacción» por terminal (PosID), y los cobros de facturas
+        además por proveedor.
 
         Odoo corre cada request en REPEATABLE READ: un lock que sólo espera (advisory,
         ``FOR UPDATE``) no alcanza, porque al obtenerlo el request sigue leyendo la foto
         tomada antes y no ve el «cobro en curso» que el otro commiteó. Por eso se hace un
         UPDATE real (sin cambiar valores) sobre la fila de la terminal —o del proveedor si
-        no hay terminal con ese PosID—: si otro request la modificó y commiteó en el
-        medio, PostgreSQL da error de serialización y Odoo reintenta el request entero
+        no hay terminal con ese PosID— y, si el pago cobra facturas, también sobre la del
+        proveedor: si otro request la modificó y commiteó en el medio, PostgreSQL da error
+        de serialización y Odoo reintenta el request entero
         (``odoo.service.model.retrying``), que ya ve el cobro en curso.
 
         Returns:
@@ -645,6 +714,15 @@ class AccountPayment(models.Model):
                 (terminal.id,),
             )
         else:
+            self.env.cr.execute(
+                'UPDATE payment_provider SET write_date = write_date WHERE id = %s',
+                (prov.id,),
+            )
+        if terminal and self.fiserv_source_invoice_ids and self.payment_type == 'inbound':
+            # Cobros de facturas: además se serializan por proveedor, para que dos
+            # terminales no cobren a la vez la misma factura. No se toca la fila de la
+            # factura: la emisión de CFE la escribe con cursor propio y sin reintento.
+            # Orden fijo terminal → proveedor en todos los caminos: sin deadlocks.
             self.env.cr.execute(
                 'UPDATE payment_provider SET write_date = write_date WHERE id = %s',
                 (prov.id,),
