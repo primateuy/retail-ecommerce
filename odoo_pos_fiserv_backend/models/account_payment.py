@@ -10,6 +10,7 @@ no interviene sesión de caja ni bus del TPV.
 """
 
 import logging
+from datetime import timedelta
 
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
@@ -608,6 +609,84 @@ class AccountPayment(models.Model):
         except Exception as err:
             _logger.warning('Fiserv: no se pudo enviar bus de refresco al usuario: %s', err)
 
+    # Minutos tras los que un «cobro en curso» se considera huérfano (worker caído,
+    # reinicio): ITD vence una transacción a los 300 s como máximo (espec. pág. 13).
+    FISERV_TERMINAL_LOCK_MINUTES = 15
+
+    def _fiserv_pending_limit(self):
+        """Fecha desde la que un ``fiserv_async_terminal_pending`` cuenta como cobro vivo."""
+        return fields.Datetime.now() - timedelta(minutes=self.FISERV_TERMINAL_LOCK_MINUTES)
+
+    def _fiserv_lock_charge_rows(self):
+        """
+        Serializa «Crear transacción» por terminal (PosID).
+
+        Odoo corre cada request en REPEATABLE READ: un lock que sólo espera (advisory,
+        ``FOR UPDATE``) no alcanza, porque al obtenerlo el request sigue leyendo la foto
+        tomada antes y no ve el «cobro en curso» que el otro commiteó. Por eso se hace un
+        UPDATE real (sin cambiar valores) sobre la fila de la terminal —o del proveedor si
+        no hay terminal con ese PosID—: si otro request la modificó y commiteó en el
+        medio, PostgreSQL da error de serialización y Odoo reintenta el request entero
+        (``odoo.service.model.retrying``), que ya ve el cobro en curso.
+
+        Returns:
+            str: PosID resuelto.
+        """
+        self.ensure_one()
+        prov = self._fiserv_backend_fiserv_provider()
+        pos_id = prov._fiserv_resolve_pos_id_account_payment(self)
+        terminal = prov.fiserv_terminal_ids.filtered(lambda t: t.pos_id == pos_id)[:1]
+        # SQL directo justificado: se necesita una versión nueva de la fila sin pasar por
+        # el ORM (sin cambiar write_uid ni disparar computes) para que el conflicto lo
+        # detecte PostgreSQL.
+        if terminal:
+            self.env.cr.execute(
+                'UPDATE fiserv_pos_terminal SET write_date = write_date WHERE id = %s',
+                (terminal.id,),
+            )
+        else:
+            self.env.cr.execute(
+                'UPDATE payment_provider SET write_date = write_date WHERE id = %s',
+                (prov.id,),
+            )
+        return pos_id
+
+    def _fiserv_check_terminal_free(self, pos_id=None):
+        """
+        Un cobro por vez en cada terminal (PosID).
+
+        Si se manda una operación nueva a un PosID que todavía espera tarjeta, ITD da
+        por terminada la anterior (staging 09/12/2026: pago 23338 → RC 111 «Transacción
+        finalizada» al lanzarse el 23339 en el mismo terminal). La concurrencia entre
+        requests la resuelve ``_fiserv_lock_charge_rows``, que se llama antes.
+
+        Un pago marcado en curso hace más de ``FISERV_TERMINAL_LOCK_MINUTES`` no bloquea.
+
+        Raises:
+            UserError: si otro pago tiene un cobro en curso en el mismo PosID.
+        """
+        self.ensure_one()
+        if not pos_id:
+            pos_id = self._fiserv_backend_fiserv_provider()._fiserv_resolve_pos_id_account_payment(self)
+        candidates = self.sudo().search([
+            ('id', '!=', self.id),
+            ('fiserv_async_terminal_pending', '=', True),
+            ('write_date', '>=', self._fiserv_pending_limit()),
+        ])
+        for other in candidates:
+            try:
+                other_pos = other._fiserv_backend_fiserv_provider()._fiserv_resolve_pos_id_account_payment(other)
+            except UserError:
+                continue
+            if other_pos == pos_id:
+                raise UserError(
+                    _(
+                        'El terminal Fiserv %(pos)s está procesando otro cobro (%(pago)s). '
+                        'Espere a que termine en el terminal antes de crear otra transacción.'
+                    )
+                    % {'pos': pos_id, 'pago': other.display_name}
+                )
+
     def action_fiserv_create_transaction(self):
         """
         Botón «Crear transacción»: dispara el cobro Fiserv al pinpad **sin postear**.
@@ -639,7 +718,9 @@ class AccountPayment(models.Model):
             raise UserError(
                 _('Para crear una transacción Fiserv, marque primero «Cobrar en terminal Fiserv».')
             )
+        pos_id = self._fiserv_lock_charge_rows()
         self._fiserv_validate_before_terminal_charge()
+        self._fiserv_check_terminal_free(pos_id)
 
         self.sudo().write({'fiserv_async_terminal_pending': True})
         self.sudo().flush_recordset(['fiserv_async_terminal_pending'])
