@@ -212,3 +212,24 @@ class TestCodigos(LoyaltyBase):
         self.assertAlmostEqual(app.get_payment_screen_data(pedido.id)["order"]["amount_total"],
                                100.0)
         app.add_payment_line(pedido.id, self.efectivo_a.id, 100.0)
+
+    def test_el_cajero_cierra_una_venta_con_promociones_limitadas(self):
+        """El cierre corre como quien cobra, no en sudo: un cajero no lee
+        loyalty.program ni loyalty.reward, y el cierre igual tiene que pasar."""
+        automatico = self._porcentaje("Auto limitado", 10, limit_usage=True, max_usage=5)
+        self._con_codigo("Código limitado", "B2-LIM", 5, limit_usage=True, max_usage=5)
+        self._abrir(self.caja_a, self.cajero)
+        pedido = self._pedido((self.camisa, 2))
+        pedido.with_user(self.user_a).action_send_to_collect()
+        pedido.with_user(self.cajero).action_take()
+        app = self.env["pos_backend.app"].with_user(self.cajero)
+        self.assertEqual(app.loyalty_apply_code(pedido.id, "B2-LIM")["error"], "")
+        total = app.get_payment_screen_data(pedido.id)["order"]["amount_total"]
+        self.assertAlmostEqual(total, 180.0, msg="gana el mejor descuento global (el 10 %), no suman")
+        app.add_payment_line(pedido.id, self.efectivo_a.id, total)
+        app.finalize_order(pedido.id)
+        self.assertEqual(pedido.state, "finalizado")
+        factura = pedido.sudo().invoice_ids.filtered(lambda m: m.move_type == "out_invoice")
+        self.assertAlmostEqual(factura.amount_total, total)
+        automatico.invalidate_recordset()
+        self.assertEqual(automatico.total_order_count, 1)

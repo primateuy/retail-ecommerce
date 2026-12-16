@@ -124,3 +124,28 @@ class TestVenta(LoyaltyBase):
         self.assertEqual(self.env["sale.order"].search([], order="id desc", limit=1).state,
                          "draft", "frenó antes de confirmar")
         self.assertNotEqual(segundo.state, "finalizado")
+
+    def test_al_cerrar_se_traban_y_tocan_solo_los_programas_limitados(self):
+        """La prueba con dos conexiones está en tools/concurrencia_limite_usos.py
+        (una transacción de test no ve lo de otra). Acá: qué filas se traban."""
+        limitado = self._porcentaje("Auto limitado", 10, limit_usage=True, max_usage=5)
+        self._con_codigo("Código limitado", "B2-LIM", 5, limit_usage=True, max_usage=5)
+        self._dos_por_uno(self.media)  # sin límite: no se traba
+        pedido = self._pedido((self.camisa, 1), (self.media, 2))
+        pedido.with_user(self.user_a).loyalty_add_code("B2-LIM")
+        codigo = self.env["loyalty.rule"].search([("code", "=", "B2-LIM")]).program_id
+        vistas = []
+        original = type(self.env.cr).execute
+
+        def espia(cr, query, params=None, log_exceptions=True):
+            texto = str(getattr(query, "code", query))
+            if "loyalty_program" in texto and ("FOR UPDATE NOWAIT" in texto
+                                               or texto.startswith("UPDATE")):
+                vistas.append((texto.split()[0], set(params[0])))
+            return original(cr, query, params, log_exceptions)
+
+        from unittest.mock import patch
+        with patch.object(type(self.env.cr), "execute", espia):
+            pedido._loyalty_lock_limited_programs()
+        esperados = {limitado.id, codigo.id}
+        self.assertEqual(vistas, [("SELECT", esperados), ("UPDATE", esperados)])

@@ -488,6 +488,7 @@ class PosBackendOrder(models.Model):
         super()._before_confirm_sale_order(sale_order)
         if not self._loyalty_has_engine_data():
             return
+        self._loyalty_lock_limited_programs()
         venta = sale_order.with_context(**self._loyalty_engine_context())
         self._loyalty_run_engine(venta, self._loyalty_get_codes(),
                                  set(self._loyalty_get_choices()))
@@ -505,6 +506,42 @@ class PosBackendOrder(models.Model):
         # ANTES de confirmar: confirmar ya genera el remito, mueve los puntos
         # del cupón y encola el aviso al cliente.
         self._loyalty_check_sale_total(venta)
+
+    def _loyalty_lock_limited_programs(self):
+        """Dos cajas no pasan juntas el límite de usos de un programa.
+
+        `sale_loyalty` mira `total_order_count < max_usage` sin trabar nada
+        en los programas automáticos (los de código sí traban, con NOWAIT,
+        pero solo traban). En REPEATABLE READ eso no alcanza: la segunda caja
+        consigue la traba cuando la primera termina, pero con una foto de la
+        base de antes, en la que el uso de la primera no existe.
+
+        Por eso la fila del programa se TOCA, además de trabarse: la segunda
+        caja choca con una actualización concurrente, la base corta con un
+        error de serialización, Odoo reintenta la llamada entera con una foto
+        nueva y ahí el límite ya está alcanzado (el control de §3.5 frena el
+        cierre con el motivo).
+
+        SQL directo, justificado: es control de concurrencia sobre la fila,
+        no un cambio de datos. Un write del ORM cambiaría write_uid y
+        write_date del programa y dispararía sus dependencias.
+        """
+        self.ensure_one()
+        # sudo: quien cierra puede ser un cajero, que no lee loyalty.reward.
+        programas = self.sudo()._loyalty_lines().loyalty_reward_id.program_id
+        if self._loyalty_get_codes():
+            Rule = self.env["loyalty.rule"].sudo()
+            programas |= Rule.search([("mode", "=", "with_code"),
+                                      ("code", "in", self._loyalty_get_codes())]).program_id
+        limitados = programas.filtered("limit_usage")
+        if not limitados:
+            return
+        self.env.cr.execute(
+            "SELECT id FROM loyalty_program WHERE id IN %s FOR UPDATE NOWAIT",
+            (tuple(limitados.ids),))
+        self.env.cr.execute(
+            "UPDATE loyalty_program SET write_date = write_date WHERE id IN %s",
+            (tuple(limitados.ids),))
 
     def _create_sale_order(self):
         """Y otra vez después de confirmar: sale_loyalty corre el motor de
