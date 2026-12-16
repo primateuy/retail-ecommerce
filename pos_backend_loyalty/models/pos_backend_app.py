@@ -11,6 +11,14 @@ class PosBackendApp(models.AbstractModel):
     # Lo que se le manda a la pantalla
     # ------------------------------------------------------------------
     @api.model
+    def _get_order_data_extension_keys(self):
+        """Lo que este módulo agrega al payload (lista blanca de pos_backend)."""
+        claves = super()._get_order_data_extension_keys()
+        claves["order"] |= {"loyalty"}
+        claves["line"] |= {"loyalty_reward_id", "loyalty_program"}
+        return claves
+
+    @api.model
     def get_order_data(self, order_id):
         datos = super().get_order_data(order_id)
         order = self.env["pos_backend.order"].browse(order_id)
