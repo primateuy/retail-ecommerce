@@ -37,6 +37,10 @@ _logger = logging.getLogger(__name__)
 # Contexto de las escrituras del propio módulo sobre sus líneas de premio: no
 # disparan otro recálculo ni chocan con el candado.
 CTX_INTERNO = "pos_backend_loyalty_interno"
+# El motor corre para CONTAR unidades de regalo (devolución): un premio de
+# varios productos sin elección vigente se cuenta con cualquiera de los que
+# ofrece, en vez de quedar pendiente (las unidades no dependen del producto).
+CTX_CONTAR = "pos_backend_loyalty_contar"
 # Contexto con el que se escriben las líneas DENTRO de un write del pedido: el
 # recálculo corre una sola vez, al final del write, y no una por línea.
 CTX_DIFERIDO = "pos_backend_loyalty_diferido"
@@ -88,6 +92,13 @@ class PosBackendOrder(models.Model):
         readonly=True,
         help="Lo que el motor ofrece y espera que el cajero elija, en JSON.",
     )
+    loyalty_changeable = fields.Text(
+        string="Premios que se pueden cambiar",
+        copy=False,
+        readonly=True,
+        help="Lo que el cajero eligió y todavía puede cambiar (otro premio "
+        "del programa, otro producto del premio), en JSON (decisión 78).",
+    )
     loyalty_signature = fields.Char(
         string="Firma del último recálculo",
         copy=False,
@@ -124,6 +135,10 @@ class PosBackendOrder(models.Model):
     def _loyalty_get_pending(self):
         self.ensure_one()
         return json.loads(self.loyalty_pending or "[]")
+
+    def _loyalty_get_changeable(self):
+        self.ensure_one()
+        return json.loads(self.loyalty_changeable or "[]")
 
     def _loyalty_lines(self):
         self.ensure_one()
@@ -190,8 +205,9 @@ class PosBackendOrder(models.Model):
             if order.state not in ("borrador", "tomado") or order._get_lines_locked_reason():
                 continue
             if not order._loyalty_applies():
-                if order.loyalty_pending or order.loyalty_signature:
-                    order.sudo().write({"loyalty_pending": False, "loyalty_signature": False})
+                if order.loyalty_pending or order.loyalty_signature or order.loyalty_changeable:
+                    order.sudo().write({"loyalty_pending": False, "loyalty_signature": False,
+                                        "loyalty_changeable": False})
                 continue
             firma = order._loyalty_signature()
             if not force and firma == order.loyalty_signature:
@@ -209,6 +225,8 @@ class PosBackendOrder(models.Model):
         cambio = self._loyalty_write_result(resultado)
         self.sudo().with_context(**{CTX_INTERNO: True}).write({
             "loyalty_pending": json.dumps(resultado["pending"]) if resultado["pending"] else False,
+            "loyalty_changeable": (json.dumps(resultado.get("changeable"))
+                                   if resultado.get("changeable") else False),
             "loyalty_signature": firma or self._loyalty_signature(),
         })
         return cambio
@@ -261,7 +279,8 @@ class PosBackendOrder(models.Model):
         """El cajero elige el premio de un programa que ofrece varios (D5),
         o el producto de un premio que ofrece varios (decisión 78)."""
         self._loyalty_check_editable()
-        pendientes = self._loyalty_get_pending()
+        # Lo que se ofrece para elegir y lo ya elegido que se puede cambiar.
+        pendientes = self._loyalty_get_pending() + self._loyalty_get_changeable()
         Reward = self.env["loyalty.reward"].sudo()
         elecciones = self._loyalty_get_choices()
         if product_id:
@@ -403,6 +422,8 @@ class PosBackendOrder(models.Model):
             if "error" in res:
                 errores[code] = res["error"]
         pendientes = {}
+        cambiables = {}
+        contar = self.env.context.get(CTX_CONTAR)
         for _vuelta in range(MAX_VUELTAS):
             aplicado = False
             for coupon, rewards in venta._get_claimable_rewards().items():
@@ -426,6 +447,8 @@ class PosBackendOrder(models.Model):
                 if productos and len(productos) > 1:
                     producto = productos.filtered(
                         lambda p: p.id == productos_elegidos.get(elegido.id))[:1]
+                    if not producto and contar:
+                        producto = productos[:1]
                     if not producto:
                         pendientes[coupon.program_id.id] = {
                             "program_id": coupon.program_id.id,
@@ -444,6 +467,21 @@ class PosBackendOrder(models.Model):
                 if "error" not in res:
                     aplicado = True
                     pendientes.pop(coupon.program_id.id, None)
+                    # Lo que el cajero eligió se puede cambiar mientras el
+                    # pedido se edita (revisión de C2, punto 2): otro premio
+                    # del programa u otro producto del premio.
+                    if len(rewards) > 1 or extra:
+                        cambiables[coupon.program_id.id] = {
+                            "program_id": coupon.program_id.id,
+                            "program": coupon.program_id.name,
+                            "rewards": ([{"id": r.id, "description": r.description}
+                                         for r in rewards] if len(rewards) > 1 else []),
+                            "reward_id": elegido.id,
+                            "reward": elegido.description,
+                            "products": ([{"id": p.id, "name": p.display_name}
+                                          for p in productos] if extra else []),
+                            "product_id": extra["product"].id if extra else False,
+                        }
             if not aplicado:
                 break
             venta._update_programs_and_rewards()
@@ -462,6 +500,7 @@ class PosBackendOrder(models.Model):
         return {
             "lines": lineas,
             "pending": list(pendientes.values()),
+            "changeable": [c for k, c in cambiables.items() if k not in pendientes],
             "errors": errores,
             "amount_total": venta.amount_total,
         }
@@ -656,15 +695,25 @@ class PosBackendOrder(models.Model):
             return
         cobrado = sum(self._get_sale_lines().mapped("price_total"))
         moneda = sale_order.currency_id
-        en_pedido = sorted(self._loyalty_lines().loyalty_reward_id.ids)
-        en_venta = sorted(sale_order.order_line.reward_id.ids)
+        # Premio Y producto: un regalo al 100 % vale cero con cualquier
+        # producto, y si el elegido dejó de ofrecerse entre el cobro y el
+        # cierre la venta entregaría otro (revisión de C2, punto 5).
+        en_pedido = sorted({(l.loyalty_reward_id.id, l.product_id.id)
+                            for l in self._loyalty_lines()})
+        en_venta = sorted({(l.reward_id.id, l.product_id.id)
+                           for l in sale_order.order_line.filtered("reward_id")})
         if not moneda.compare_amounts(cobrado, sale_order.amount_total) and en_pedido == en_venta:
             return
         Reward = self.env["loyalty.reward"].sudo()
-        faltan = Reward.browse(sorted(set(en_pedido) - set(en_venta)))
-        sobran = Reward.browse(sorted(set(en_venta) - set(en_pedido)))
-        cambios = [_("ya no vale: %s", r.program_id.name) for r in faltan] + [
-            _("apareció: %s", r.program_id.name) for r in sobran]
+        faltan = {r for r, _p in set(en_pedido) - set(en_venta)}
+        sobran = {r for r, _p in set(en_venta) - set(en_pedido)}
+        otro = faltan & sobran
+        cambios = [_("ya no vale: %s", r.program_id.name)
+                   for r in Reward.browse(sorted(faltan - otro))] + [
+            _("apareció: %s", r.program_id.name)
+            for r in Reward.browse(sorted(sobran - otro))] + [
+            _("otro producto de regalo: %s", r.program_id.name)
+            for r in Reward.browse(sorted(otro))]
         raise UserError(_(
             "No se cierra el pedido %(pedido)s: se cobró %(cobrado)s y la venta "
             "daría %(venta)s. Las promociones cambiaron entre el cobro y el cierre "

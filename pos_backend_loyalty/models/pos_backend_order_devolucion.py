@@ -22,6 +22,8 @@ nada): las dos agregan exactamente las mismas líneas.
 from odoo import _, fields, models
 from odoo.exceptions import UserError
 
+from .pos_backend_order import CTX_CONTAR
+
 # Las líneas de la promoción para la vista previa, calculadas antes de armar
 # la devolución en memoria (ver `_get_refund_preview_line_vals`).
 CTX_EXTRA_DEVOLUCION = "pos_backend_loyalty_extra_devolucion"
@@ -279,7 +281,10 @@ class PosBackendOrder(models.Model):
         vals["order_line"] = comandos
         if not comandos:
             return {}
-        resultado = self._loyalty_shadow(
+        # Para contar: un premio de varios productos cuyo producto elegido ya
+        # no se ofrece (o una venta anterior a la elección, sin par) no queda
+        # pendiente; si no, el regalo no se descontaría (revisión de C2).
+        resultado = self.with_context(**{CTX_CONTAR: True})._loyalty_shadow(
             vals=vals, codes=self._loyalty_get_codes(), choices=self._loyalty_get_choices())
         unidades = {}
         Reward = self.env["loyalty.reward"].sudo()

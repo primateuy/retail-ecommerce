@@ -46,6 +46,7 @@ class PosBackendApp(models.AbstractModel):
                 ], limit=1))),
             "codes": pedido._loyalty_get_codes(),
             "pending": pedido._loyalty_get_pending(),
+            "changeable": pedido._loyalty_get_changeable(),
             "total": sum(premios.mapped(
                 lambda l: l.price_unit * l.quantity * (1 - (l.discount or 0.0) / 100))),
         }
@@ -116,6 +117,15 @@ class PosBackendApp(models.AbstractModel):
                     "ahora es %(total)s. Volvé a abrir el cobro para verlo.",
                     motivo=_("vigencia, límite de usos o condiciones"),
                     total=order.currency_id.format(order.amount_total)))
+            # Decisión 78: el premio lo elige el cajero. Cobrar con uno sin
+            # elegir lo perdería sin aviso: la venta real lo deja pendiente
+            # y el cliente se va sin lo que le correspondía (revisión de C2).
+            pendientes = order.exists() and order._loyalty_get_pending()
+            if pendientes:
+                raise UserError(_(
+                    "Falta elegir el premio de %(programas)s: volvé al ticket y "
+                    "elegilo antes de cobrar.",
+                    programas=", ".join("«%s»" % p["program"] for p in pendientes)))
         return super().add_payment_line(
             order_id, payment_method_id, amount_currency, *args, **kwargs)
 
