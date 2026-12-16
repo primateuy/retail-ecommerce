@@ -9,7 +9,8 @@ import { _t } from "@web/core/l10n/translation";
  *
  * @param {Object} store pbStore.
  * @param {Object} orm Servicio orm.
- * @param {string} method loyalty_apply_code | loyalty_remove_code | loyalty_choose_reward.
+ * @param {string} method loyalty_apply_code | loyalty_remove_code | loyalty_choose_reward |
+ *     loyalty_decline_reward | loyalty_undo_decline.
  * @param {Array} args Lo que va después del id del pedido.
  * @returns {Promise<string>} El error de Ventas tal cual, o "".
  */

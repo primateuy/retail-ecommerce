@@ -44,6 +44,10 @@ export class LoyaltyChoiceDialog extends Component {
         }));
     }
 
+    get declineOption() {
+        return { key: "sin", label: _t("Sin regalo"), current: false, decline: true };
+    }
+
     async pick(opcion) {
         if (opcion.current || this.state.busy) {
             return;

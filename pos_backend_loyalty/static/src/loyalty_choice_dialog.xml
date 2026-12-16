@@ -20,6 +20,15 @@
                     </div>
                 </div>
             </t>
+            <!-- Decisión 98: también se puede dejar sin el premio. -->
+            <div class="o_pos_backend_loyalty_choice_group">
+                <div class="o_pos_backend_loyalty_pending_options">
+                    <button class="o_pos_backend_loyalty_option o_pos_backend_loyalty_option--decline"
+                            t-att-disabled="state.busy"
+                            title="El cliente no lleva el premio de esta promoción"
+                            t-on-click="() => this.pick(declineOption)">Sin regalo</button>
+                </div>
+            </div>
             <p class="o_pos_backend_auth_error" role="alert" t-if="state.error" t-esc="state.error"/>
             <t t-set-slot="footer">
                 <button class="btn btn-secondary" t-on-click="props.close">Cerrar</button>

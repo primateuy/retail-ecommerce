@@ -47,6 +47,8 @@ class PosBackendApp(models.AbstractModel):
             "codes": pedido._loyalty_get_codes(),
             "pending": pedido._loyalty_get_pending(),
             "changeable": pedido._loyalty_get_changeable(),
+            # «Sin regalo» (decisión 98), con quién lo eligió.
+            "declined": [d for d in pedido._loyalty_get_declined() if d.get("active", True)],
             "total": sum(premios.mapped(
                 lambda l: l.price_unit * l.quantity * (1 - (l.discount or 0.0) / 100))),
         }
@@ -90,6 +92,18 @@ class PosBackendApp(models.AbstractModel):
     def loyalty_choose_reward(self, order_id, reward_id, product_id=False):
         """Elige el premio, o el producto de un premio (decisión 78)."""
         self._loyalty_order(order_id).loyalty_choose_reward(reward_id, product_id)
+        return {"error": "", "order": self.get_order_data(order_id)}
+
+    @api.model
+    def loyalty_decline_reward(self, order_id, program_id):
+        """«Sin regalo» en el programa (decisión 98)."""
+        self._loyalty_order(order_id).loyalty_decline_reward(program_id)
+        return {"error": "", "order": self.get_order_data(order_id)}
+
+    @api.model
+    def loyalty_undo_decline(self, order_id, program_id):
+        """«Cambiar» un «Sin regalo»: el programa vuelve a ofrecer sus premios."""
+        self._loyalty_order(order_id).loyalty_undo_decline(program_id)
         return {"error": "", "order": self.get_order_data(order_id)}
 
     # ------------------------------------------------------------------

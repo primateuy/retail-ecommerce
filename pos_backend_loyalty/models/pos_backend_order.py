@@ -46,6 +46,11 @@ CTX_CONTAR = "pos_backend_loyalty_contar"
 CTX_DIFERIDO = "pos_backend_loyalty_diferido"
 # Campos de la línea que cambian lo que el motor ve.
 CAMPOS_DE_LINEA = {"product_id", "quantity", "price_unit", "discount", "tax_ids"}
+# Lo que eligió el cajero: solo lo escriben los métodos de la pantalla
+# (con sudo y CTX_INTERNO). Por RPC directo se podría sacar un premio que se
+# aplica solo o inventar quién eligió «Sin regalo» (revisión de la decisión
+# 98). El contexto viaja por RPC; sudo no, por eso se piden los dos.
+CAMPOS_ELECCION = {"loyalty_codes", "loyalty_choices", "loyalty_declined"}
 # Campos del pedido que cambian lo que el motor ve.
 CAMPOS_DE_PEDIDO = {"line_ids", "partner_id", "pricelist_id", "fiscal_position_id"}
 # Vueltas del reclamo de premios: aplicar uno puede habilitar otro (un
@@ -99,6 +104,19 @@ class PosBackendOrder(models.Model):
         help="Lo que el cajero eligió y todavía puede cambiar (otro premio "
         "del programa, otro producto del premio), en JSON (decisión 78).",
     )
+    loyalty_declined = fields.Text(
+        string="Premios que no se llevan",
+        copy=False,
+        readonly=True,
+        help="Programas en los que se eligió «Sin regalo» (decisión 98), en "
+        "JSON: el programa, quién lo eligió (empleado identificado y usuario) "
+        "y cuándo. El motor no aplica esos premios ni los deja pendientes.",
+    )
+    loyalty_declined_summary = fields.Char(
+        string="Sin regalo",
+        compute="_compute_loyalty_declined_summary",
+        help="Quién eligió no llevar el premio de cada programa.",
+    )
     loyalty_signature = fields.Char(
         string="Firma del último recálculo",
         copy=False,
@@ -131,6 +149,33 @@ class PosBackendOrder(models.Model):
             elif isinstance(eleccion, int):
                 premios.add(eleccion)
         return premios, productos
+
+    def _loyalty_get_declined(self):
+        self.ensure_one()
+        return json.loads(self.loyalty_declined or "[]")
+
+    def _loyalty_declined_program_ids(self):
+        self.ensure_one()
+        return {d["program_id"] for d in self._loyalty_get_declined()}
+
+    @api.depends("loyalty_declined")
+    def _compute_loyalty_declined_summary(self):
+        """Lo que se muestra en el formulario: la fecha en la zona del
+        usuario, y los «Sin regalo» de un programa que al final no aplicó,
+        dichos así (revisión de la decisión 98)."""
+        for order in self:
+            partes = []
+            for d in json.loads(order.loyalty_declined or "[]"):
+                cuando = d.get("date") and fields.Datetime.context_timestamp(
+                    order, fields.Datetime.from_string(d["date"])).strftime("%d/%m/%Y %H:%M")
+                texto = _("%(programa)s: sin regalo, lo eligió %(quien)s el %(cuando)s",
+                          programa=d["program"],
+                          quien=d.get("employee") or d.get("user") or "?",
+                          cuando=cuando or "?")
+                if not d.get("active", True):
+                    texto += " " + _("(al final la promoción no aplicó)")
+                partes.append(texto)
+            order.loyalty_declined_summary = "; ".join(partes) or False
 
     def _loyalty_get_pending(self):
         self.ensure_one()
@@ -181,6 +226,7 @@ class PosBackendOrder(models.Model):
             lineas, self.partner_id.id, self.pricelist_id.id,
             self.fiscal_position_id.id, self.currency_id.id,
             self._loyalty_get_codes(), self._loyalty_get_choices(),
+            sorted(self._loyalty_declined_program_ids()),
             str(fields.Date.context_today(self)),
         ]
         return hashlib.sha1(json.dumps(datos, default=str).encode()).hexdigest()
@@ -208,6 +254,8 @@ class PosBackendOrder(models.Model):
                 if order.loyalty_pending or order.loyalty_signature or order.loyalty_changeable:
                     order.sudo().write({"loyalty_pending": False, "loyalty_signature": False,
                                         "loyalty_changeable": False})
+                # Ningún programa: ningún «Sin regalo» está en juego.
+                order._loyalty_store_declined_active(set())
                 continue
             firma = order._loyalty_signature()
             if not force and firma == order.loyalty_signature:
@@ -219,10 +267,23 @@ class PosBackendOrder(models.Model):
                           order.name, (time.monotonic() - inicio) * 1000)
         return cambio
 
+    def _loyalty_store_declined_active(self, activos):
+        """Marca qué «Sin regalo» siguen en juego (`activos`: ids de programa)."""
+        self.ensure_one()
+        declinados = self._loyalty_get_declined()
+        nuevos = [dict(d, active=d["program_id"] in activos) for d in declinados]
+        if nuevos != declinados:
+            self.sudo().with_context(**{CTX_INTERNO: True}).write(
+                {"loyalty_declined": json.dumps(nuevos)})
+
     def _loyalty_store(self, resultado, firma=None):
         """Guarda el resultado del motor: líneas, premios para elegir y firma."""
         self.ensure_one()
         cambio = self._loyalty_write_result(resultado)
+        # Cada «Sin regalo» dice si el programa todavía le correspondía al
+        # ticket: el que dejó de corresponder no se muestra, pero se guarda
+        # (si vuelve a corresponder, la elección sigue en pie).
+        self._loyalty_store_declined_active(set(resultado.get("declined") or []))
         self.sudo().with_context(**{CTX_INTERNO: True}).write({
             "loyalty_pending": json.dumps(resultado["pending"]) if resultado["pending"] else False,
             "loyalty_changeable": (json.dumps(resultado.get("changeable"))
@@ -312,8 +373,61 @@ class PosBackendOrder(models.Model):
                 if isinstance(c, list)
                 or Reward.browse(c).exists().program_id.id != programa
             ] + [reward_id]
+        # Elegir un premio deshace un «Sin regalo» anterior del programa.
+        programa_elegido = (Reward.browse(reward_id).exists().program_id.id)
+        declinados = [d for d in self._loyalty_get_declined()
+                      if d["program_id"] != programa_elegido]
         self.sudo().with_context(**{CTX_INTERNO: True}).write(
-            {"loyalty_choices": json.dumps(choices)})
+            {"loyalty_choices": json.dumps(choices),
+             "loyalty_declined": json.dumps(declinados) if declinados else False})
+        self._loyalty_recompute(force=True)
+        return {}
+
+    def loyalty_decline_reward(self, program_id):
+        """«Sin regalo» (decisión 98): la venta sigue sin el premio del
+        programa y sin pendiente. Es una elección explícita, con quién la
+        hizo: el empleado identificado y el usuario, y cuándo.
+
+        Solo para un programa que el ticket está ofreciendo para elegir (o
+        cuyo premio elegido se puede cambiar): no sirve para sacar en
+        silencio un premio que el motor aplica solo.
+        """
+        self._loyalty_check_editable()
+        ofrecidos = {p["program_id"]: p["program"]
+                     for p in self._loyalty_get_pending() + self._loyalty_get_changeable()}
+        if program_id not in ofrecidos:
+            raise UserError(_("Esa promoción no está ofreciendo un premio para elegir."))
+        usuario = self.env.user
+        empleado = usuario.sudo().pos_backend_active_employee_id
+        declinados = [d for d in self._loyalty_get_declined() if d["program_id"] != program_id]
+        declinados.append({
+            "program_id": program_id,
+            "program": ofrecidos[program_id],
+            "employee_id": empleado.id or False,
+            "employee": empleado.name or "",
+            "user_id": usuario.id,
+            "user": usuario.name,
+            "date": fields.Datetime.to_string(fields.Datetime.now()),
+        })
+        # Lo elegido antes en ese programa deja de contar.
+        Reward = self.env["loyalty.reward"].sudo()
+        choices = [c for c in self._loyalty_get_choices()
+                   if Reward.browse(c[0] if isinstance(c, list) else c).exists()
+                   .program_id.id != program_id]
+        self.sudo().with_context(**{CTX_INTERNO: True}).write({
+            "loyalty_declined": json.dumps(declinados),
+            "loyalty_choices": json.dumps(choices),
+        })
+        self._loyalty_recompute(force=True)
+        return {}
+
+    def loyalty_undo_decline(self, program_id):
+        """«Cambiar» sobre un «Sin regalo»: el programa vuelve a ofrecer
+        sus premios para elegir."""
+        self._loyalty_check_editable()
+        declinados = [d for d in self._loyalty_get_declined() if d["program_id"] != program_id]
+        self.sudo().with_context(**{CTX_INTERNO: True}).write(
+            {"loyalty_declined": json.dumps(declinados) if declinados else False})
         self._loyalty_recompute(force=True)
         return {}
 
@@ -415,6 +529,9 @@ class PosBackendOrder(models.Model):
         sueltos.
         """
         choices, productos_elegidos = self._loyalty_parse_choices(choices)
+        # «Sin regalo» (decisión 98): ni se aplica ni queda para elegir.
+        declinados = self._loyalty_declined_program_ids()
+        sin_regalo = set()
         venta._update_programs_and_rewards()
         errores = {}
         for code in codes:
@@ -427,6 +544,15 @@ class PosBackendOrder(models.Model):
         for _vuelta in range(MAX_VUELTAS):
             aplicado = False
             for coupon, rewards in venta._get_claimable_rewards().items():
+                # Solo mientras el programa ofrece elegir: si quedó un
+                # premio de un solo producto, se aplica solo, como siempre
+                # (revisión de la decisión 98: «Sin regalo» no es una forma
+                # de sacar un premio que no se elige).
+                se_elige = len(rewards) > 1 or (
+                    rewards.reward_type == "product" and len(rewards.reward_product_ids) > 1)
+                if coupon.program_id.id in declinados and se_elige:
+                    sin_regalo.add(coupon.program_id.id)
+                    continue
                 if len(rewards) == 1:
                     elegido = rewards
                 else:
@@ -509,6 +635,7 @@ class PosBackendOrder(models.Model):
             "lines": lineas,
             "pending": list(pendientes.values()),
             "changeable": [c for k, c in cambiables.items() if k not in pendientes],
+            "declined": sorted(sin_regalo),
             "errors": errores,
             "amount_total": venta.amount_total,
         }
@@ -524,29 +651,39 @@ class PosBackendOrder(models.Model):
     def _loyalty_write_result(self, resultado):
         """Deja en el pedido las líneas de premio del resultado.
 
-        Si son las mismas que ya están, no toca nada (no cambia ningún id,
-        no dispara el recálculo de Getnet). Si cambian, borra las viejas y
-        crea las nuevas.
+        Las que ya están igual se quedan como están (mismo id, sin disparar
+        el recálculo de Getnet) y conservan lo que el cajero les cargó, como
+        el lote de un regalo (revisión de la decisión 98: antes, si cambiaba
+        UNA línea de premio se rehacían todas y el regalo perdía su lote).
+        Las que sobran se borran y las que faltan se crean.
 
         Returns:
             bool: Si cambiaron.
         """
         self.ensure_one()
         actuales = self._loyalty_lines()
-        antes = sorted(
-            self._loyalty_line_key({
-                "product_id": l.product_id.id, "loyalty_reward_id": l.loyalty_reward_id.id,
-                "quantity": l.quantity, "price_unit": l.price_unit,
-                "discount": l.discount, "tax_ids": l.tax_ids.ids,
+        quedan = {}
+        for linea in actuales:
+            clave = self._loyalty_line_key({
+                "product_id": linea.product_id.id,
+                "loyalty_reward_id": linea.loyalty_reward_id.id,
+                "quantity": linea.quantity, "price_unit": linea.price_unit,
+                "discount": linea.discount, "tax_ids": linea.tax_ids.ids,
             })
-            for l in actuales
-        )
-        despues = sorted(self._loyalty_line_key(v) for v in resultado["lines"])
-        if antes == despues:
+            quedan.setdefault(clave, []).append(linea.id)
+        nuevas = []
+        for v in resultado["lines"]:
+            ids = quedan.get(self._loyalty_line_key(v))
+            if ids:
+                ids.pop(0)
+            else:
+                nuevas.append(v)
+        sobran = [i for ids in quedan.values() for i in ids]
+        if not sobran and not nuevas:
             return False
         Line = self.env["pos_backend.order.line"].sudo().with_context(
             pos_backend_authorized=True, **{CTX_INTERNO: True})
-        Line.browse(actuales.ids).unlink()
+        Line.browse(sobran).unlink()
         Line.create([
             {
                 "order_id": self.id,
@@ -561,7 +698,7 @@ class PosBackendOrder(models.Model):
                 "loyalty_reward_id": v["loyalty_reward_id"],
                 "loyalty_coupon_code": v["loyalty_coupon_code"],
             }
-            for v in resultado["lines"]
+            for v in nuevas
         ])
         self.invalidate_recordset(["amount_total", "amount_pending"])
         return True
@@ -569,8 +706,17 @@ class PosBackendOrder(models.Model):
     # ------------------------------------------------------------------
     # Disparadores
     # ------------------------------------------------------------------
+    def _loyalty_check_choice_fields(self, campos):
+        if CAMPOS_ELECCION & set(campos) and not (
+                self.env.su and self.env.context.get(CTX_INTERNO)):
+            raise UserError(_(
+                "Los códigos y los premios elegidos del pedido se cambian desde "
+                "la pantalla de venta, no directo."))
+
     @api.model_create_multi
     def create(self, vals_list):
+        for vals in vals_list:
+            self._loyalty_check_choice_fields(vals)
         pedidos = super(PosBackendOrder, self.with_context(**{CTX_DIFERIDO: True})).create(
             vals_list)
         pedidos = pedidos.with_env(self.env)
@@ -579,6 +725,7 @@ class PosBackendOrder(models.Model):
         return pedidos
 
     def write(self, vals):
+        self._loyalty_check_choice_fields(vals)
         if self.env.context.get(CTX_INTERNO) or not CAMPOS_DE_PEDIDO & set(vals):
             return super().write(vals)
         res = super(PosBackendOrder, self.with_context(**{CTX_DIFERIDO: True})).write(vals)

@@ -28,6 +28,7 @@ instala solo cuando están los dos.
     "auto_install": True,
     "data": [
         "views/loyalty_program_views.xml",
+        "views/pos_backend_order_views.xml",
     ],
     "assets": {
         # La pantalla (I37 C2): parches sobre los componentes de pos_backend.

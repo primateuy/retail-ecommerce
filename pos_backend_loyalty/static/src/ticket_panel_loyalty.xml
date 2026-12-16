@@ -27,7 +27,22 @@
                             t-att-title="linesLockedReason or ('Elegir: ' + opcion.label)"
                             t-on-click="() => this.chooseLoyalty(opcion)"
                             t-esc="opcion.label"/>
+                    <!-- Decisión 98: no llevar el premio es una elección
+                         explícita, que queda en el pedido con quién la hizo. -->
+                    <button class="o_pos_backend_loyalty_option o_pos_backend_loyalty_option--decline"
+                            t-att-disabled="!canEditLines or loyaltyBusy"
+                            t-att-title="linesLockedReason or 'El cliente no lleva el premio de esta promoción'"
+                            t-on-click="() => this.declineLoyalty(pendiente)">Sin regalo</button>
                 </div>
+            </div>
+            <div class="o_pos_backend_loyalty_declined" role="group"
+                 t-foreach="loyaltyDeclined" t-as="declinado" t-key="declinado.program_id">
+                <i class="fa fa-gift" role="img" aria-hidden="true"/>
+                <span t-esc="loyaltyDeclinedLabel(declinado)"/>
+                <button class="o_pos_backend_btn_link o_pos_backend_loyalty_change"
+                        t-att-disabled="!canEditLines or loyaltyBusy"
+                        t-att-title="linesLockedReason or 'Volver a elegir el premio'"
+                        t-on-click="() => this.undoDeclineLoyalty(declinado)">Cambiar</button>
             </div>
         </xpath>
         <xpath expr="//div[hasclass('o_pos_backend_ticket_totals')]/div[2]" position="after">

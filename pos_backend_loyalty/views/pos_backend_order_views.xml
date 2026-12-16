@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <!-- «Sin regalo» (decisión 98): en el pedido queda quién eligió no
+         llevar el premio de un programa, y cuándo. -->
+    <record id="view_pos_backend_order_form_loyalty" model="ir.ui.view">
+        <field name="name">pos_backend.order.form.loyalty</field>
+        <field name="model">pos_backend.order</field>
+        <field name="inherit_id" ref="pos_backend.view_pos_backend_order_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//group[field[@name='cancel_reason']]" position="after">
+                <group string="Promociones" invisible="not loyalty_declined_summary">
+                    <field name="loyalty_declined_summary"/>
+                </group>
+            </xpath>
+        </field>
+    </record>
+
+</odoo>

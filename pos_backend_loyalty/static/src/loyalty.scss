@@ -41,6 +41,27 @@
     &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 
+// «Sin regalo» (decisión 98): se distingue de los premios por el borde
+// punteado; no es un premio más.
+.o_pos_backend_loyalty_option--decline {
+    border-style: dashed;
+    color: var(--pb-text-muted, var(--pb-text));
+}
+
+.o_pos_backend_loyalty_declined {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 12px 0;
+    padding: 6px 12px;
+    border: 1px dashed var(--pb-border-strong);
+    border-radius: 8px;
+    color: var(--pb-text-muted, var(--pb-text));
+    font-size: 13px;
+
+    .o_pos_backend_loyalty_change { margin-left: auto; }
+}
+
 .o_pos_backend_loyalty_codes {
     display: flex;
     flex-wrap: wrap;

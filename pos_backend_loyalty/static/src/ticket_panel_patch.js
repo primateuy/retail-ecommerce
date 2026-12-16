@@ -61,6 +61,35 @@ patch(TicketPanel.prototype, {
         }));
     },
 
+    /** Los «Sin regalo» que todavía le corresponden al ticket (decisión 98). */
+    get loyaltyDeclined() {
+        return this.loyalty.declined || [];
+    },
+
+    loyaltyDeclinedLabel(declinado) {
+        const quien = declinado.employee || declinado.user;
+        return quien
+            ? _t("%(programa)s: sin regalo (eligió %(quien)s)", {
+                  programa: declinado.program,
+                  quien,
+              })
+            : _t("%(programa)s: sin regalo", { programa: declinado.program });
+    },
+
+    declineLoyalty(pendiente) {
+        if (!this.canEditLines) {
+            return;
+        }
+        return this._loyaltyRun("loyalty_decline_reward", [pendiente.program_id]);
+    },
+
+    undoDeclineLoyalty(declinado) {
+        if (!this.canEditLines) {
+            return;
+        }
+        return this._loyaltyRun("loyalty_undo_decline", [declinado.program_id]);
+    },
+
     loyaltyPendingTitle(pendiente) {
         return pendiente.products?.length
             ? _t("%(programa)s · %(premio)s: elegí el producto", {
@@ -115,10 +144,14 @@ patch(TicketPanel.prototype, {
             {
                 choice,
                 choose: (opcion) =>
-                    loyaltyCall(pbStore, services.orm, "loyalty_choose_reward", [
-                        opcion.rewardId,
-                        opcion.productId,
-                    ]),
+                    opcion.decline
+                        ? loyaltyCall(pbStore, services.orm, "loyalty_decline_reward", [
+                              choice.program_id,
+                          ])
+                        : loyaltyCall(pbStore, services.orm, "loyalty_choose_reward", [
+                              opcion.rewardId,
+                              opcion.productId,
+                          ]),
             },
             { onClose: () => pbStore.focusCommand() }
         );

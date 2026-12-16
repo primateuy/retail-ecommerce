@@ -7,3 +7,5 @@ from . import test_con_getnet
 from . import test_devolucion
 from . import test_eleccion_producto
 from . import test_acceso_en_frio
+from . import test_sin_regalo
+from . import test_regalo_con_lote
