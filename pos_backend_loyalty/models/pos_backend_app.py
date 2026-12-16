@@ -113,7 +113,10 @@ class PosBackendApp(models.AbstractModel):
     def get_payment_screen_data(self, order_id):
         """Al entrar al cobro, el motor corre otra vez (la fecha, otra caja
         que agotó un código): el cajero ve el total con el que va a cobrar."""
-        self.env["pos_backend.order"].browse(order_id).sudo()._loyalty_recompute()
+        # Decisión 99 (3c): el motor corre en sudo y reescribe las líneas de
+        # premio; antes, quien quiere el cobro tiene que poder escribir el
+        # pedido (`_loyalty_order`), no solo nombrarlo.
+        self._loyalty_order(order_id)._loyalty_recompute()
         return super().get_payment_screen_data(order_id)
 
     @api.model
@@ -121,7 +124,14 @@ class PosBackendApp(models.AbstractModel):
         """Con el primer cobro, las promociones quedan congeladas: si entre
         que se abrió el cobro y ahora cambiaron, no se cobra contra el total
         viejo."""
-        order = self.env["pos_backend.order"].browse(order_id).sudo()
+        # Decisión 99 (3c): permiso de escritura y caja que lo tomó ANTES del
+        # recálculo en sudo, no después (en `super`).
+        # El rol primero, como en pos_backend: el mensaje que la pantalla
+        # muestra a un vendedor es ese, no uno del pedido.
+        if not self.env.su:
+            self.env.user._pos_backend_check_role("cashier")
+        order = self._loyalty_order(order_id)
+        self._check_taken_here(order)
         if not order.payment_line_ids.filtered(lambda l: l.state != "cancelado"):
             antes = order.amount_total
             if order._loyalty_recompute() and order.currency_id.compare_amounts(
