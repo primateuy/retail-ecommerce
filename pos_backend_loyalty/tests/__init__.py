@@ -5,3 +5,4 @@ from . import test_codigos
 from . import test_venta
 from . import test_con_getnet
 from . import test_devolucion
+from . import test_eleccion_producto

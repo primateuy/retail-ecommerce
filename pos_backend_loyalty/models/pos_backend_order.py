@@ -79,7 +79,8 @@ class PosBackendOrder(models.Model):
         copy=False,
         readonly=True,
         help="Premios que eligió el cajero cuando el programa ofrecía más "
-        "de uno, en JSON (ids de loyalty.reward).",
+        "de uno, en JSON: ids de loyalty.reward, y pares [premio, producto] "
+        "cuando un premio ofrece varios productos (decisión 78).",
     )
     loyalty_pending = fields.Text(
         string="Premios para elegir",
@@ -104,6 +105,21 @@ class PosBackendOrder(models.Model):
     def _loyalty_get_choices(self):
         self.ensure_one()
         return json.loads(self.loyalty_choices or "[]")
+
+    @staticmethod
+    def _loyalty_parse_choices(choices):
+        """Separa lo elegido: premios ({ids}) y productos ({premio: producto}).
+
+        Un elemento suelto es un premio; un par [premio, producto] es el
+        producto elegido de un premio que ofrece varios (decisión 78).
+        """
+        premios, productos = set(), {}
+        for eleccion in choices or []:
+            if isinstance(eleccion, (list, tuple)) and len(eleccion) == 2:
+                productos[eleccion[0]] = eleccion[1]
+            elif isinstance(eleccion, int):
+                premios.add(eleccion)
+        return premios, productos
 
     def _loyalty_get_pending(self):
         self.ensure_one()
@@ -241,21 +257,42 @@ class PosBackendOrder(models.Model):
         self._loyalty_recompute(force=True)
         return {}
 
-    def loyalty_choose_reward(self, reward_id):
-        """El cajero elige el premio de un programa que ofrece varios (D5)."""
+    def loyalty_choose_reward(self, reward_id, product_id=False):
+        """El cajero elige el premio de un programa que ofrece varios (D5),
+        o el producto de un premio que ofrece varios (decisión 78)."""
         self._loyalty_check_editable()
-        ofrecidos = {
-            r["id"]: p["program_id"]
-            for p in self._loyalty_get_pending() for r in p["rewards"]
-        }
-        if reward_id not in ofrecidos:
-            raise UserError(_("Ese premio no está entre los que ofrece la promoción."))
-        programa = ofrecidos[reward_id]
+        pendientes = self._loyalty_get_pending()
         Reward = self.env["loyalty.reward"].sudo()
-        choices = [
-            c for c in self._loyalty_get_choices()
-            if Reward.browse(c).exists().program_id.id != programa
-        ] + [reward_id]
+        elecciones = self._loyalty_get_choices()
+        if product_id:
+            ofrecidos = {
+                (p["reward_id"], producto["id"])
+                for p in pendientes if p.get("reward_id")
+                for producto in p.get("products", [])
+            }
+            if (reward_id, product_id) not in ofrecidos:
+                raise UserError(_("Ese producto no está entre los que ofrece el premio."))
+            # Un solo producto por premio: el que se elige reemplaza al anterior.
+            choices = [
+                c for c in elecciones
+                if not (isinstance(c, list) and c[0] == reward_id)
+            ] + [[reward_id, product_id]]
+        else:
+            ofrecidos = {
+                r["id"]: p["program_id"]
+                for p in pendientes for r in p["rewards"]
+            }
+            if reward_id not in ofrecidos:
+                raise UserError(_("Ese premio no está entre los que ofrece la promoción."))
+            programa = ofrecidos[reward_id]
+            # Un premio por programa: el que se elige reemplaza al anterior.
+            # Los productos elegidos se quedan: son de su premio, y si ese
+            # premio deja de estar elegido no se usan.
+            choices = [
+                c for c in elecciones
+                if isinstance(c, list)
+                or Reward.browse(c).exists().program_id.id != programa
+            ] + [reward_id]
         self.sudo().with_context(**{CTX_INTERNO: True}).write(
             {"loyalty_choices": json.dumps(choices)})
         self._loyalty_recompute(force=True)
@@ -314,7 +351,7 @@ class PosBackendOrder(models.Model):
         cr = self.env.cr
         vals = vals if vals is not None else self._loyalty_shadow_vals()
         codes = codes if codes is not None else self._loyalty_get_codes()
-        choices = set(choices if choices is not None else self._loyalty_get_choices())
+        choices = list(choices if choices is not None else self._loyalty_get_choices())
         # La foto de los callbacks se toma DESPUÉS de abrir el savepoint:
         # abrirlo hace flush y corre los precommit pendientes (el seguimiento
         # de campos escribe sus notas ahí). Con la foto de antes, se reponían
@@ -353,8 +390,12 @@ class PosBackendOrder(models.Model):
         Mismo orden que la pantalla de Ventas: programas automáticos, después
         los códigos, después reclamar. Un cupón con un solo premio lo aplica;
         con varios, aplica el que eligió el cajero o lo deja para elegir
-        (decisión 78). Devuelve valores sueltos.
+        (decisión 78). Un premio con varios productos también: se aplica con
+        el producto que eligió el cajero o queda para elegir, sin aplicar
+        ninguno (Ventas, sin asistente, daría el primero). Devuelve valores
+        sueltos.
         """
+        choices, productos_elegidos = self._loyalty_parse_choices(choices)
         venta._update_programs_and_rewards()
         errores = {}
         for code in codes:
@@ -379,12 +420,27 @@ class PosBackendOrder(models.Model):
                         ],
                     }
                     continue
-                if elegido.reward_type == "product" and len(elegido.reward_product_ids) > 1:
-                    # Premio con varios productos: elige el cajero (decisión
-                    # 78); por ahora el primero de los habilitados, que es lo
-                    # que hace Ventas sin asistente.
-                    pass
-                res = venta._apply_program_reward(elegido, coupon)
+                extra = {}
+                productos = (elegido.reward_product_ids
+                             if elegido.reward_type == "product" else None)
+                if productos and len(productos) > 1:
+                    producto = productos.filtered(
+                        lambda p: p.id == productos_elegidos.get(elegido.id))[:1]
+                    if not producto:
+                        pendientes[coupon.program_id.id] = {
+                            "program_id": coupon.program_id.id,
+                            "program": coupon.program_id.name,
+                            "rewards": [],
+                            "reward_id": elegido.id,
+                            "reward": elegido.description,
+                            "products": [
+                                {"id": p.id, "name": p.display_name}
+                                for p in productos
+                            ],
+                        }
+                        continue
+                    extra["product"] = producto
+                res = venta._apply_program_reward(elegido, coupon, **extra)
                 if "error" not in res:
                     aplicado = True
                     pendientes.pop(coupon.program_id.id, None)
@@ -524,7 +580,7 @@ class PosBackendOrder(models.Model):
         self._loyalty_lock_limited_programs()
         venta = sale_order.with_context(**self._loyalty_engine_context())
         self._loyalty_run_engine(venta, self._loyalty_get_codes(),
-                                 set(self._loyalty_get_choices()))
+                                 self._loyalty_get_choices())
         libres = self._loyalty_lines()
         for linea in venta.order_line.filtered("reward_id"):
             par = libres.filtered(

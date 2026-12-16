@@ -86,8 +86,9 @@ class PosBackendApp(models.AbstractModel):
         return {"error": "", "order": self.get_order_data(order_id)}
 
     @api.model
-    def loyalty_choose_reward(self, order_id, reward_id):
-        self._loyalty_order(order_id).loyalty_choose_reward(reward_id)
+    def loyalty_choose_reward(self, order_id, reward_id, product_id=False):
+        """Elige el premio, o el producto de un premio (decisión 78)."""
+        self._loyalty_order(order_id).loyalty_choose_reward(reward_id, product_id)
         return {"error": "", "order": self.get_order_data(order_id)}
 
     # ------------------------------------------------------------------
