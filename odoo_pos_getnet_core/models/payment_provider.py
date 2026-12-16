@@ -102,12 +102,17 @@ class PaymentProvider(models.Model):
     getnet_emp_cod = fields.Char(
         string='EmpCod',
         size=6,
+        # Por razón social: una compañía nueva no hereda el de otra (Odoo
+        # copia los proveedores instalados a cada compañía que se crea).
+        copy=False,
         help='Código de empresa TransAct (largo 6), asignado por New Age '
              'Data. Ej: NEWAGE.',
     )
     getnet_emp_hash = fields.Char(
         string='EmpHash',
         groups='base.group_system',
+        # Es una llave por razón social: nunca se copia a otra compañía.
+        copy=False,
         help='Hash de seguridad por razón social (llave privada). El de '
              'integración SIEMPRE difiere del de producción.',
     )
@@ -123,6 +128,8 @@ class PaymentProvider(models.Model):
     )
     getnet_modo_emulacion = fields.Boolean(
         string='Modo emulación',
+        # Un cobro que aprueba sin tarjeta no se hereda al copiar.
+        copy=False,
         help='Setea Configuracion.ModoEmulacion=True en los posteos: '
              'TransAct emula el POS y responde aprobado con datos fijos. '
              'Solo para desarrollo, nunca en producción.',

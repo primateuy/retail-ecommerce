@@ -382,14 +382,24 @@ class TestGetnetCore(TransactionCase):
         medio de cobro que parece disponible y no cobra. Y el modo emulación
         encendido sería un cobro que aprueba sin tarjeta.
         """
-        provider = self.env.ref(
-            'odoo_pos_getnet_core.payment_provider_getnet')
-        self.assertEqual(provider.state, 'disabled')
-        self.assertFalse(provider.getnet_emp_cod)
-        self.assertFalse(provider.getnet_emp_hash)
-        self.assertFalse(provider.getnet_url_webservice)
-        self.assertFalse(provider.getnet_modo_emulacion)
-        self.assertFalse(provider.getnet_is_multiple)
+        # Se mira lo que DECLARA el módulo, no el registro de la base: en
+        # una copia de un cliente el proveedor ya está configurado (y debe
+        # estarlo), y eso no dice nada de cómo nace en una instalación nueva.
+        from lxml import etree
+        from odoo.tools import file_open
+        with file_open('odoo_pos_getnet_core/data/payment_provider_data.xml', 'rb') as archivo:
+            arbol = etree.parse(archivo)
+        registro = arbol.find(".//record[@id='payment_provider_getnet']")
+        self.assertIsNotNone(registro)
+        campos = {campo.get('name'): campo for campo in registro.findall('field')}
+        self.assertEqual(campos['state'].text, 'disabled')
+        for credencial in ('getnet_emp_cod', 'getnet_emp_hash', 'getnet_url_webservice'):
+            self.assertFalse((campos[credencial].text or '').strip(), credencial)
+        for interruptor in ('getnet_modo_emulacion', 'getnet_is_multiple'):
+            self.assertEqual(campos[interruptor].get('eval'), 'False', interruptor)
+        # Y el registro se crea sólo una vez (noupdate): actualizar el módulo
+        # no le pisa la configuración a un proveedor ya cargado.
+        self.assertEqual(registro.getparent().get('noupdate'), '1')
 
     def test_una_compania_nueva_recibe_su_propio_proveedor_apagado(self):
         """
@@ -399,6 +409,15 @@ class TestGetnetCore(TransactionCase):
         la guía de instalación, porque en una base multi-compañía sorprende.
         """
         Provider = self.env['payment.provider'].sudo()
+        # El proveedor de la compañía actual, CONFIGURADO, como en una base
+        # de cliente: lo que se copia a la compañía nueva no puede llevarse
+        # su llave ni su modo emulación. (Antes el test dependía de que el
+        # de la base estuviera vacío.)
+        origen = Provider.search([('code', '=', 'getnet'),
+                                  ('company_id', '=', self.env.user.company_id.id)], limit=1)
+        self.assertTrue(origen, 'la compañía actual no tiene proveedor Getnet')
+        origen.write({'getnet_emp_cod': 'ORIGEN', 'getnet_emp_hash': 'HASH-DE-OTRA-RAZON-SOCIAL',
+                      'getnet_modo_emulacion': True})
         antes = Provider.search_count([('code', '=', 'getnet')])
         nueva = self.env['res.company'].create({'name': 'Cia Getnet Test'})
         copia = Provider.search([('code', '=', 'getnet'),
@@ -408,6 +427,8 @@ class TestGetnetCore(TransactionCase):
             Provider.search_count([('code', '=', 'getnet')]), antes + 1)
         self.assertEqual(copia.state, 'disabled')
         self.assertFalse(copia.getnet_emp_hash)
+        self.assertFalse(copia.getnet_emp_cod)
+        self.assertFalse(copia.getnet_modo_emulacion)
 
     # ------------------------------------------------------------------
     # Cliente SOAP
