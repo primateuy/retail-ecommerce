@@ -298,13 +298,26 @@ class TestGetnetBackend(TransactionCase):
         """
         Si el número del formato viejo no coincide con el nombre de la
         factura, no se adivina: error claro que nombra la factura.
+
+        Es el camino de RESPALDO: corre sólo cuando la localización no lee el
+        formato de v17 (antes de `27d1dbc`, u otra localización). Desde
+        `27d1dbc` `numero_cfe()` lo lee sola y devuelve el número del CFE
+        firmado guardado en la factura, así que acá se simula la localización
+        que no lo lee, que es lo que este test cuida (B41-respuesta).
         """
+        from unittest.mock import patch
+        from xml.parsers.expat import ExpatError
         invoice = self._con_nombre_de_cfe(self._create_invoice_anexo())
         invoice.sudo().write({'cfe': self.CFE_MIGRADO % {
             'tipo': '101', 'serie': 'A', 'nro': '999'}})
         payment = self._create_payment(
             getnet_source_invoice_ids=[(6, 0, invoice.ids)])
-        with self.assertRaises(UserError) as capturado:
+
+        def no_lee_v17(move):
+            raise ExpatError('not well-formed (invalid token)')
+
+        with patch.object(type(invoice), 'numero_cfe', no_lee_v17), \
+                self.assertRaises(UserError) as capturado:
             payment._getnet_factura_vals_from_move(invoice)
         self.assertIn(invoice.name, str(capturado.exception))
 
