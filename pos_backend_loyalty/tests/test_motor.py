@@ -165,7 +165,7 @@ class TestMotor(LoyaltyBase):
     # -- El sombra no deja rastro -----------------------------------------
     def _rastro(self):
         cr = self.env.cr
-        self.env.flush_all()
+        cr.flush()
         secuencia = self.env["ir.sequence"].sudo().search([("code", "=", "sale.order")])
         cuentas = {}
         for tabla in ("sale_order", "sale_order_line", "loyalty_card", "loyalty_history",
@@ -185,10 +185,15 @@ class TestMotor(LoyaltyBase):
         antes = self._rastro()
         # Lo que el cajero dejó pendiente en la misma llamada (el chatter, un
         # aviso después del commit) sigue ahí: revertir el savepoint vacía
-        # esas listas, y el sombra las repone.
+        # esas listas, y el sombra las repone. El PRECOMMIT es distinto: abrir
+        # el savepoint ya lo corre (flush), así que tiene que haber corrido
+        # UNA vez, no estar de vuelta en la lista para correr otra (C1: así
+        # se duplicaban las notas de seguimiento).
         cr = self.env.cr
+        corridas = []
+        cr.precommit.add(lambda: corridas.append(1))
         centinelas = {}
-        for nombre in ("precommit", "postcommit", "postrollback"):
+        for nombre in ("postcommit", "postrollback"):
             def centinela():
                 return None
             getattr(cr, nombre).add(centinela)
@@ -197,6 +202,8 @@ class TestMotor(LoyaltyBase):
         for _vez in range(10):
             pedido._loyalty_recompute(force=True)
         self.assertEqual(self._rastro(), antes)
+        cr.flush()
+        self.assertEqual(len(corridas), 1, "el precommit pendiente corre una sola vez")
         for nombre, centinela in centinelas.items():
             lista = getattr(cr, nombre)
             self.assertIn(centinela, list(lista._funcs), nombre)

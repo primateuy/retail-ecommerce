@@ -20,6 +20,7 @@ Las líneas de premio:
 Al finalizar, el `sale.order` real corre el mismo motor con los mismos códigos
 y premios, y tiene que dar lo cobrado (`_before_confirm_sale_order`).
 """
+import copy
 import hashlib
 import json
 import logging
@@ -46,6 +47,21 @@ CAMPOS_DE_PEDIDO = {"line_ids", "partner_id", "pricelist_id", "fiscal_position_i
 # Vueltas del reclamo de premios: aplicar uno puede habilitar otro (un
 # producto gratis que sube el total y llega al mínimo de otro programa).
 MAX_VUELTAS = 10
+
+
+def _copiar_estructura(valor):
+    """Copia diccionarios, listas y conjuntos en profundidad; lo demás
+    (registros, funciones, valores) queda como está."""
+    if isinstance(valor, dict):
+        copia = copy.copy(valor)  # conserva el tipo (defaultdict, OrderedDict)
+        for clave, sub in valor.items():
+            copia[clave] = _copiar_estructura(sub)
+        return copia
+    if isinstance(valor, list):
+        return [_copiar_estructura(sub) for sub in valor]
+    if isinstance(valor, (set, frozenset)):
+        return type(valor)(_copiar_estructura(sub) for sub in valor)
+    return valor
 
 
 class PosBackendOrder(models.Model):
@@ -149,7 +165,12 @@ class PosBackendOrder(models.Model):
             bool: Si cambiaron las líneas de premio.
         """
         cambio = False
-        for order in self:
+        # sudo(): el recálculo es derivado de lo que el usuario YA pudo
+        # escribir. Lee todas las líneas del pedido, y quien edita una (un
+        # supervisor en un pedido de otra caja) puede no verlas todas por las
+        # reglas de registro: con un programa activo, la escritura que
+        # pos_backend permite reventaba con AccessError (C1, suite completa).
+        for order in self.sudo():
             if order.state not in ("borrador", "tomado") or order._get_lines_locked_reason():
                 continue
             if not order._loyalty_applies():
@@ -270,8 +291,12 @@ class PosBackendOrder(models.Model):
             "mail_auto_subscribe_no_notify": True,
         }
 
-    def _loyalty_shadow(self):
+    def _loyalty_shadow(self, vals=None, codes=None, choices=None):
         """Corre el motor de Ventas sobre un sale.order que no queda.
+
+        Sin argumentos simula el pedido tal como está. La devolución lo corre
+        sobre lo que el cliente SE QUEDA (`vals` con las cantidades que le
+        quedan, y los códigos y premios del pedido de origen).
 
         Todo pasa dentro de un savepoint que SIEMPRE se revierte. Lo que sale
         son valores sueltos (ids, números), nunca registros del sombra.
@@ -287,15 +312,23 @@ class PosBackendOrder(models.Model):
         """
         self.ensure_one()
         cr = self.env.cr
-        vals = self._loyalty_shadow_vals()
-        codes = self._loyalty_get_codes()
-        choices = set(self._loyalty_get_choices())
+        vals = vals if vals is not None else self._loyalty_shadow_vals()
+        codes = codes if codes is not None else self._loyalty_get_codes()
+        choices = set(choices if choices is not None else self._loyalty_get_choices())
+        # La foto de los callbacks se toma DESPUÉS de abrir el savepoint:
+        # abrirlo hace flush y corre los precommit pendientes (el seguimiento
+        # de campos escribe sus notas ahí). Con la foto de antes, se reponían
+        # y volvían a correr al commit: cada recálculo duplicaba las notas de
+        # seguimiento pendientes (C1: las de la factura del pedido de origen,
+        # una copia por vista previa de la devolución). Copia de la
+        # estructura, no solo del primer nivel: el seguimiento guarda
+        # diccionarios anidados que se modifican en el lugar.
+        sp = cr.savepoint()
         guardados = {
-            nombre: (list(cb._funcs), dict(cb.data))
+            nombre: (list(cb._funcs), _copiar_estructura(dict(cb.data)))
             for nombre, cb in (("precommit", cr.precommit), ("postcommit", cr.postcommit),
                                ("postrollback", cr.postrollback))
         }
-        sp = cr.savepoint()
         try:
             venta = (
                 self.env["sale.order"].sudo()
