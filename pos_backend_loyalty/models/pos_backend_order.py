@@ -686,6 +686,26 @@ class PosBackendOrder(models.Model):
         self._loyalty_check_sale_total(sale_order.sudo())
         return sale_order
 
+    def _loyalty_lines_total(self, lineas):
+        """Total CON impuestos de `lineas`, con el mismo motor que el total
+        del pedido (`_compute_amounts`). La suma de `price_total` es sin IVA
+        cuando el impuesto no está incluido en el precio: comparada con el
+        total de la venta frenaba toda venta con promoción (C3)."""
+        self.ensure_one()
+        AccountTax = self.env["account.tax"]
+        compania = self.local_id.company_id or self.session_id.company_id or self.env.company
+        moneda = self.currency_id or compania.currency_id
+        if not lineas:
+            return 0.0
+        base = [AccountTax._prepare_base_line_for_taxes_computation(
+            linea, price_unit=linea.price_unit, quantity=linea.quantity,
+            discount=linea.discount, tax_ids=linea.tax_ids, currency_id=moneda,
+            partner_id=self.partner_id) for linea in lineas]
+        AccountTax._add_tax_details_in_base_lines(base, compania)
+        AccountTax._round_base_lines_tax_details(base, compania)
+        return AccountTax._get_tax_totals_summary(
+            base_lines=base, currency=moneda, company=compania)["total_amount_currency"]
+
     def _loyalty_check_sale_total(self, sale_order):
         """LA VENTA TIENE QUE DAR LO QUE SE COBRÓ (§3.5).
 
@@ -701,7 +721,7 @@ class PosBackendOrder(models.Model):
         self.ensure_one()
         if not self._loyalty_has_engine_data() and not sale_order.order_line.reward_id:
             return
-        cobrado = sum(self._get_sale_lines().mapped("price_total"))
+        cobrado = self._loyalty_lines_total(self._get_sale_lines())
         moneda = sale_order.currency_id
         # Premio Y producto: un regalo al 100 % vale cero con cualquier
         # producto, y si el elegido dejó de ofrecerse entre el cobro y el

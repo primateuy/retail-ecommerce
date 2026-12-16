@@ -41,6 +41,47 @@ class TestVenta(LoyaltyBase):
         self.assertEqual(factura.invoice_line_ids.filtered(
             lambda l: l.price_subtotal < 0).tax_ids, self.iva22 | self.iva10)
 
+    def test_con_iva_no_incluido_la_venta_cierra_y_la_factura_da_lo_cobrado(self):
+        """C3 (070-respuesta): con un impuesto NO incluido en el precio, lo
+        cobrado tiene IVA y la venta también; el control compara los dos
+        totales con impuestos (antes comparaba la suma sin IVA de las líneas
+        contra el total con IVA de la venta y frenaba toda venta con
+        promoción)."""
+        iva_aparte = self.env["account.tax"].create({
+            "name": "IVA 22 aparte C3", "amount": 22.0, "type_tax_use": "sale",
+            "company_id": self.company.id, "price_include_override": "tax_excluded"})
+        producto = self._producto("Producto IVA aparte C3", 100.0, iva_aparte)
+        self._porcentaje("Auto 10 C3", 10)
+        pedido = self._pedido((producto, 2))
+        cobrado = pedido.amount_total
+        self.assertAlmostEqual(cobrado, 200.0 * 0.9 * 1.22, places=2)
+        venta, factura = self._cobrar(pedido)
+        self.assertAlmostEqual(venta.amount_total, cobrado, places=2)
+        self.assertAlmostEqual(factura.amount_total, cobrado, places=2)
+        self.assertAlmostEqual(factura.amount_tax, 200.0 * 0.9 * 0.22, places=2)
+
+    def test_con_iva_no_incluido_el_control_sigue_frenando(self):
+        """La otra mitad del arreglo de C3: con IVA no incluido, si la
+        promoción deja de valer entre el cobro y el cierre, la venta daría
+        más y se frena igual (revisión de C3, punto 4)."""
+        iva_aparte = self.env["account.tax"].create({
+            "name": "IVA 22 aparte C3b", "amount": 22.0, "type_tax_use": "sale",
+            "company_id": self.company.id, "price_include_override": "tax_excluded"})
+        producto = self._producto("Producto IVA aparte C3b", 100.0, iva_aparte)
+        programa = self._porcentaje("Auto 10 C3b", 10)
+        pedido = self._pedido((producto, 1))
+        self.assertAlmostEqual(pedido.amount_total, 109.80, places=2)
+        app = self.env["pos_backend.app"].with_user(self.user_a)
+        pedido.with_user(self.user_a).action_send_to_collect()
+        pedido.with_user(self.user_a).action_take()
+        app.get_payment_screen_data(pedido.id)
+        app.add_payment_line(pedido.id, self.efectivo_a.id, pedido.amount_total)
+        programa.active = False
+        with self.assertRaisesRegex(
+                UserError, r"se cobró 109[.,]80\W.* daría 122[.,]00\W.*ya no vale: Auto 10 C3b"):
+            app.finalize_order(pedido.id)
+        self.assertNotEqual(pedido.state, "finalizado")
+
     def test_un_programa_solo_de_ventas_no_entra_al_confirmar(self):
         self._porcentaje("Solo Ventas", 50, pos_backend_ok=False, sale_ok=True)
         self._porcentaje("Auto 10", 10)
