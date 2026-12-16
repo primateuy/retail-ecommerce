@@ -29,6 +29,11 @@ instala solo cuando están los dos.
     "data": [
         "views/loyalty_program_views.xml",
     ],
-    "assets": {},
+    "assets": {
+        # La pantalla (I37 C2): parches sobre los componentes de pos_backend.
+        "web.assets_backend": [
+            "pos_backend_loyalty/static/src/**/*",
+        ],
+    },
     "license": "LGPL-3",
 }

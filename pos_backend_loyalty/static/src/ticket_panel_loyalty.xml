@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="pos_backend_loyalty.TicketPanel" t-inherit="pos_backend.TicketPanel" t-inherit-mode="extension">
+        <!-- Lo elegido se cambia desde la línea (revisión de C2, punto 2). -->
+        <xpath expr="//span[hasclass('o_pos_backend_line_reward')]" position="after">
+            <button t-if="loyaltyChangeable(line)"
+                    class="o_pos_backend_btn_link o_pos_backend_loyalty_change"
+                    t-att-disabled="!canEditLines"
+                    t-att-title="linesLockedReason or 'Elegir otro premio u otro producto de regalo'"
+                    t-on-click.stop="() => this.openLoyaltyChange(line)">Cambiar</button>
+        </xpath>
+        <xpath expr="//div[hasclass('o_pos_backend_ticket_totals')]" position="before">
+            <!-- La promoción espera que el cajero elija (decisión 78): no se
+                 aplica nada hasta entonces, y se dice. -->
+            <div class="o_pos_backend_loyalty_pending" role="group"
+                 t-foreach="loyaltyPending" t-as="pendiente" t-key="pendiente.program_id"
+                 t-att-aria-label="loyaltyPendingTitle(pendiente)">
+                <div class="o_pos_backend_loyalty_pending_title">
+                    <i class="fa fa-gift" role="img" aria-hidden="true"/>
+                    <t t-esc="loyaltyPendingTitle(pendiente)"/>
+                </div>
+                <div class="o_pos_backend_loyalty_pending_options">
+                    <button t-foreach="loyaltyOptions(pendiente)" t-as="opcion" t-key="opcion.key"
+                            class="o_pos_backend_loyalty_option"
+                            t-att-disabled="!canEditLines or loyaltyBusy"
+                            t-att-title="linesLockedReason or ('Elegir: ' + opcion.label)"
+                            t-on-click="() => this.chooseLoyalty(opcion)"
+                            t-esc="opcion.label"/>
+                </div>
+            </div>
+        </xpath>
+        <xpath expr="//div[hasclass('o_pos_backend_ticket_totals')]/div[2]" position="after">
+            <!-- Los códigos aplicados, con ✕ para sacarlos (B37 §3.3). -->
+            <div class="o_pos_backend_loyalty_codes" t-if="loyaltyCodes.length">
+                <span class="o_pos_backend_loyalty_code_pill o_pos_backend_num"
+                      t-foreach="loyaltyCodes" t-as="code" t-key="code">
+                    <i class="fa fa-ticket" role="img" aria-hidden="true"/>
+                    <t t-esc="code"/>
+                    <button class="o_pos_backend_loyalty_code_remove"
+                            t-att-disabled="!canEditLines or loyaltyBusy"
+                            t-att-title="linesLockedReason or ('Sacar el código ' + code)"
+                            t-att-aria-label="'Sacar el código ' + code"
+                            t-on-click="() => this.removeLoyaltyCode(code)">✕</button>
+                </span>
+            </div>
+        </xpath>
+    </t>
+
+</templates>

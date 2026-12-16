@@ -1,0 +1,99 @@
+// I37 C2: promociones en el ticket. Mismos tokens que el resto del rediseño:
+// los dos temas comparten el componente.
+
+.o_pos_backend_loyalty_pending {
+    margin: 8px 12px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--pb-warning);
+    border-radius: 8px;
+    background: var(--pb-warning-bg);
+
+    .o_pos_backend_loyalty_pending_title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+        font-size: 13px;
+        font-weight: var(--pb-weight-strong, 600);
+        color: var(--pb-warning);
+    }
+
+    .o_pos_backend_loyalty_pending_options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+}
+
+.o_pos_backend_loyalty_option {
+    padding: 4px 12px;
+    border: 1px solid var(--pb-border-strong);
+    border-radius: 999px;
+    background: var(--pb-surface);
+    color: var(--pb-text);
+    font-size: 13px;
+
+    &:hover:not(:disabled) {
+        border-color: var(--pb-accent-fg);
+        color: var(--pb-accent-fg);
+    }
+
+    &:disabled { opacity: 0.6; cursor: not-allowed; }
+}
+
+.o_pos_backend_loyalty_codes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 2px 0 6px;
+}
+
+.o_pos_backend_loyalty_code_pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--pb-accent-border);
+    border-radius: 999px;
+    background: var(--pb-accent-bg);
+    color: var(--pb-accent-fg);
+    font-size: 12px;
+    font-weight: var(--pb-weight-strong, 600);
+}
+
+.o_pos_backend_loyalty_code_remove {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    line-height: 20px;
+
+    &:hover:not(:disabled) { background: var(--pb-accent-border); }
+    &:disabled { opacity: 0.5; cursor: not-allowed; }
+}
+
+.o_pos_backend_loyalty_code_label { display: block; margin-bottom: 6px; font-weight: var(--pb-weight-strong, 600); }
+.o_pos_backend_loyalty_code_error { margin-top: 10px; }
+
+.o_pos_backend_loyalty_change {
+    display: block;
+    margin-top: 2px;
+    padding: 0;
+    font-size: 12px;
+}
+
+.o_pos_backend_loyalty_option--current {
+    border-color: var(--pb-success);
+    background: var(--pb-success-bg);
+    color: var(--pb-success);
+    opacity: 1 !important;
+    cursor: default !important;
+
+    .fa { margin-right: 4px; }
+}
+
+.o_pos_backend_loyalty_choice_group + .o_pos_backend_loyalty_choice_group { margin-top: 14px; }
+.o_pos_backend_loyalty_choice_label { margin-bottom: 6px; font-weight: var(--pb-weight-strong, 600); }

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="pos_backend_loyalty.LoyaltyCodeDialog">
+        <Dialog title="'Ingresar código'" size="'md'"
+                contentClass="'o_pos_backend_scope'">
+            <label class="o_pos_backend_loyalty_code_label" for="o_pos_backend_loyalty_code">
+                Código de promoción o de cupón
+            </label>
+            <input id="o_pos_backend_loyalty_code" type="text" autocomplete="off"
+                   class="form-control o_pos_backend_loyalty_code_input"
+                   placeholder="Ej.: VERANO10"
+                   t-model="state.code" t-ref="autofocus"
+                   t-on-keydown="onKeydown"/>
+            <p class="o_pos_backend_auth_error o_pos_backend_loyalty_code_error" role="alert"
+               t-if="state.error" t-esc="state.error"/>
+            <t t-set-slot="footer">
+                <button class="btn btn-primary o_pos_backend_loyalty_code_apply"
+                        t-att-disabled="!canApply"
+                        t-on-click="confirm">
+                    <t t-if="state.applying">Aplicando…</t>
+                    <t t-else="">Aplicar</t>
+                </button>
+                <button class="btn btn-secondary" t-on-click="props.close">Cancelar</button>
+            </t>
+        </Dialog>
+    </t>
+
+</templates>

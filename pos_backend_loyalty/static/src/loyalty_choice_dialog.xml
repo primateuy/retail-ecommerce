@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="pos_backend_loyalty.LoyaltyChoiceDialog">
+        <Dialog title="title" size="'md'" contentClass="'o_pos_backend_scope'">
+            <t t-foreach="[['Premio', rewards], ['Producto de regalo', products]]" t-as="grupo" t-key="grupo[0]">
+                <div class="o_pos_backend_loyalty_choice_group" t-if="grupo[1].length">
+                    <div class="o_pos_backend_loyalty_choice_label" t-esc="grupo[0]"/>
+                    <div class="o_pos_backend_loyalty_pending_options">
+                        <button t-foreach="grupo[1]" t-as="opcion" t-key="opcion.key"
+                                class="o_pos_backend_loyalty_option"
+                                t-att-class="{ 'o_pos_backend_loyalty_option--current': opcion.current }"
+                                t-att-disabled="opcion.current or state.busy"
+                                t-att-aria-pressed="opcion.current ? 'true' : 'false'"
+                                t-att-title="opcion.current ? 'Es el que está ahora' : 'Cambiar a: ' + opcion.label"
+                                t-on-click="() => this.pick(opcion)">
+                            <i t-if="opcion.current" class="fa fa-check" role="img" aria-hidden="true"/>
+                            <t t-esc="opcion.label"/>
+                        </button>
+                    </div>
+                </div>
+            </t>
+            <p class="o_pos_backend_auth_error" role="alert" t-if="state.error" t-esc="state.error"/>
+            <t t-set-slot="footer">
+                <button class="btn btn-secondary" t-on-click="props.close">Cerrar</button>
+            </t>
+        </Dialog>
+    </t>
+
+</templates>
