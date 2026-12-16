@@ -2,6 +2,9 @@
 """Lo que la pantalla pide y recibe de las promociones de Ventas."""
 from odoo import _, api, models
 from odoo.exceptions import UserError
+from odoo.tools.misc import formatLang
+
+from .pos_backend_order_devolucion import CTX_CAMBIO, CTX_EXTRA_DEVOLUCION
 
 
 class PosBackendApp(models.AbstractModel):
@@ -114,3 +117,87 @@ class PosBackendApp(models.AbstractModel):
                     total=order.currency_id.format(order.amount_total)))
         return super().add_payment_line(
             order_id, payment_method_id, amount_currency, *args, **kwargs)
+
+    # ------------------------------------------------------------------
+    # Devolución de una venta con premio (I37 C1)
+    # ------------------------------------------------------------------
+    @api.model
+    def get_return_data(self, order_id, session_id=False):
+        """La línea de descuento del programa no se ofrece: vuelve sola, en
+        proporción, con cada producto (B37 §4.1)."""
+        datos = super().get_return_data(order_id, session_id=session_id)
+        Line = self.env["pos_backend.order.line"].sudo()
+        datos["lines"] = [
+            fila for fila in datos.get("lines", [])
+            if not Line.browse(fila["id"])._loyalty_is_program_discount()
+        ]
+        return datos
+
+    @api.model
+    def _get_return_line_data(self, line):
+        """Lo que vuelve por unidad ya descuenta la parte del programa: si
+        no, la fila diría el precio lleno y el total, otra cosa."""
+        datos = super()._get_return_line_data(line)
+        linea = line.sudo()
+        if linea.is_reward_line or not linea.order_id.line_ids.loyalty_reward_id:
+            return datos
+        origen = linea.order_id
+        ratio = sum(
+            origen._loyalty_discount_ratio(descuento)
+            for descuento in origen.line_ids.filtered(
+                lambda l: l._loyalty_is_program_discount())
+            if linea in origen._loyalty_discount_eligible_lines(descuento)
+        )
+        if ratio:
+            datos["unit_refund"] = datos["unit_refund"] * (1 + ratio)
+        return datos
+
+    @api.model
+    def prepare_exchange(self, origin_order_id, return_specs, sale_lines, session_id=False,
+                         employee=None, pin=None, reason=None):
+        """El cambio arma su devolución con la marca: sin aviso en pantalla,
+        el regalo no se descuenta (ver `_loyalty_return_extra_vals`)."""
+        return super(PosBackendApp, self.with_context(**{CTX_CAMBIO: True})).prepare_exchange(
+            origin_order_id, return_specs, sale_lines, session_id=session_id,
+            employee=employee, pin=pin, reason=reason)
+
+    @api.model
+    def preview_refund_split(self, order_id, line_specs, outputs=None, session_id=False):
+        """El motor de «lo que se queda» corre ACÁ, antes de que exista la
+        devolución en memoria (ver `_get_refund_preview_line_vals`)."""
+        # El rol primero: antes de correr el motor (en sudo) o de contestar
+        # algo sobre las líneas.
+        if not self.env.su:
+            self.env.user._pos_backend_check_role("cashier")
+        origen = self.env["pos_backend.order"].browse(order_id).sudo()
+        origen._loyalty_check_return_specs(line_specs)
+        extra = origen._loyalty_return_extra_vals(line_specs) if origen.exists() else []
+        return super(PosBackendApp, self.with_context(**{CTX_EXTRA_DEVOLUCION: extra})).preview_refund_split(
+            order_id, line_specs, outputs=outputs, session_id=session_id)
+
+    def _get_refund_preview_payload(self, order, borrador, sesion, outputs,
+                                    deadline=False, supervisor=False):
+        """El aviso de la decisión 75, ANTES de confirmar: el regalo que deja
+        de corresponder se descuenta, y cómo no perderlo."""
+        datos = super()._get_refund_preview_payload(
+            order, borrador, sesion, outputs, deadline=deadline, supervisor=supervisor)
+        if borrador.id:
+            # Una devolución ya hecha («Completar el egreso»): ya no se puede
+            # devolver el regalo, el aviso no aplica.
+            return datos
+        moneda = order.currency_id
+        avisos = list(datos.get("notices") or [])
+        for linea in borrador.line_ids.filtered("loyalty_gift_deduction"):
+            # Lo que sale del reembolso: con impuestos, como el total.
+            importe = abs(order._loyalty_amount_with_taxes(
+                linea.price_unit, linea.quantity, linea.tax_ids, linea.product_id))
+            avisos.append(_(
+                "El regalo deja de corresponder: se descuenta %(importe)s. Para no "
+                "perderlo, devolvé también el regalo.",
+                # «$ 49,00», como el resto de la pantalla (que pone el
+                # símbolo adelante): con currency_obj el idioma lo dejaba
+                # atrás («49,00 $»), al lado de un total que dice «$ 49,00».
+                importe="%s %s" % (moneda.symbol, formatLang(
+                    self.env, importe, digits=moneda.decimal_places))))
+        datos["notices"] = avisos
+        return datos
