@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="loyalty_program_view_form_inherit_pos_backend_loyalty" model="ir.ui.view">
+        <field name="name">loyalty.program.view.form.inherit.pos.backend.loyalty</field>
+        <field name="model">loyalty.program</field>
+        <field name="inherit_id" ref="sale_loyalty.loyalty_program_view_form_inherit_sale_loyalty"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@id='o_loyalty_program_availabilities']" position="inside">
+                <span class="d-inline-flex text-break"
+                      invisible="program_type in ('gift_card', 'ewallet', 'loyalty')">
+                    <field name="pos_backend_ok"/>
+                    <label for="pos_backend_ok"/>
+                </span>
+            </xpath>
+        </field>
+    </record>
+</odoo>

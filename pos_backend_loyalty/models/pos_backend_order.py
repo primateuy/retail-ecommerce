@@ -1,0 +1,451 @@
+# -*- coding: utf-8 -*-
+"""Los programas de promociones de Ventas en el pedido del POS Backend.
+
+EL MOTOR ES EL DE VENTAS. Ninguna regla de promoción se reescribe acá: en cada
+cambio del ticket se arma un `sale.order` SOMBRA con lo mismo que llevaría la
+venta real, se le corre `sale_loyalty` dentro de un savepoint, se copian sus
+líneas de premio al pedido del POS y se revierte todo. El sombra no deja
+rastro: ni venta, ni `loyalty.card`, ni número de la secuencia de ventas, ni
+mensajes (ver `_loyalty_shadow`).
+
+Las líneas de premio:
+- son del server: `is_reward_line` y `loyalty_reward_id`; la pantalla las ve y
+  no las edita, y el guardado de la pantalla no las pisa
+  (`pos_backend.app._keep_server_owned_lines`);
+- se rehacen cuando cambian los productos, el cliente, la lista o los códigos,
+  y solo mientras los productos del pedido se pueden cambiar
+  (`_get_lines_locked_reason`): con el primer cobro confirmado quedan
+  CONGELADAS, que es lo que el cajero cobró.
+
+Al finalizar, el `sale.order` real corre el mismo motor con los mismos códigos
+y premios, y tiene que dar lo cobrado (`_before_confirm_sale_order`).
+"""
+import hashlib
+import json
+import logging
+import time
+
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError
+from odoo.tools import float_compare
+
+from .sale_order import CTX_POS_BACKEND
+
+_logger = logging.getLogger(__name__)
+
+# Contexto de las escrituras del propio módulo sobre sus líneas de premio: no
+# disparan otro recálculo ni chocan con el candado.
+CTX_INTERNO = "pos_backend_loyalty_interno"
+# Contexto con el que se escriben las líneas DENTRO de un write del pedido: el
+# recálculo corre una sola vez, al final del write, y no una por línea.
+CTX_DIFERIDO = "pos_backend_loyalty_diferido"
+# Campos de la línea que cambian lo que el motor ve.
+CAMPOS_DE_LINEA = {"product_id", "quantity", "price_unit", "discount", "tax_ids"}
+# Campos del pedido que cambian lo que el motor ve.
+CAMPOS_DE_PEDIDO = {"line_ids", "partner_id", "pricelist_id", "fiscal_position_id"}
+# Vueltas del reclamo de premios: aplicar uno puede habilitar otro (un
+# producto gratis que sube el total y llega al mínimo de otro programa).
+MAX_VUELTAS = 10
+
+
+class PosBackendOrder(models.Model):
+    _inherit = "pos_backend.order"
+
+    loyalty_codes = fields.Text(
+        string="Códigos de promoción",
+        copy=False,
+        readonly=True,
+        help="Códigos que el cajero ingresó, en JSON: el motor los vuelve a "
+        "aplicar en cada recálculo y en la venta real.",
+    )
+    loyalty_choices = fields.Text(
+        string="Premios elegidos",
+        copy=False,
+        readonly=True,
+        help="Premios que eligió el cajero cuando el programa ofrecía más "
+        "de uno, en JSON (ids de loyalty.reward).",
+    )
+    loyalty_pending = fields.Text(
+        string="Premios para elegir",
+        copy=False,
+        readonly=True,
+        help="Lo que el motor ofrece y espera que el cajero elija, en JSON.",
+    )
+    loyalty_signature = fields.Char(
+        string="Firma del último recálculo",
+        copy=False,
+        readonly=True,
+        help="Lo que vio el motor la última vez: si no cambió, no se recalcula.",
+    )
+
+    # ------------------------------------------------------------------
+    # Lectura de los campos JSON
+    # ------------------------------------------------------------------
+    def _loyalty_get_codes(self):
+        self.ensure_one()
+        return json.loads(self.loyalty_codes or "[]")
+
+    def _loyalty_get_choices(self):
+        self.ensure_one()
+        return json.loads(self.loyalty_choices or "[]")
+
+    def _loyalty_get_pending(self):
+        self.ensure_one()
+        return json.loads(self.loyalty_pending or "[]")
+
+    def _loyalty_lines(self):
+        self.ensure_one()
+        return self.line_ids.filtered("loyalty_reward_id")
+
+    # ------------------------------------------------------------------
+    # Cuándo corre el motor
+    # ------------------------------------------------------------------
+    def _loyalty_applies(self):
+        """Si el motor tiene algo que hacer en este pedido.
+
+        Sale barato en el caso normal de Campera hoy, sin programas del POS:
+        una búsqueda por compañía y nada más. Las devoluciones no corren el
+        motor: su premio sale del pedido de origen (ver devoluciones).
+        """
+        self.ensure_one()
+        if self.is_return or self.return_origin_order_id:
+            return False
+        if self._loyalty_lines() or self._loyalty_get_codes():
+            return True
+        compania = self.session_id.company_id or self.company_id or self.env.company
+        return bool(self.env["loyalty.program"].sudo().search_count([
+            ("pos_backend_ok", "=", True),
+            ("company_id", "in", [False, compania.id]),
+        ], limit=1))
+
+    def _loyalty_signature(self):
+        """Todo lo que el motor mira, en una firma corta.
+
+        La fecha va por día: una promoción que vence a medianoche cambia el
+        resultado aunque el ticket no cambie.
+        """
+        self.ensure_one()
+        lineas = [
+            (l.id, l.product_id.id, l.quantity, l.price_unit, l.discount,
+             tuple(sorted(l.tax_ids.ids)))
+            for l in self.line_ids.filtered(lambda l: not l.is_reward_line)
+        ]
+        datos = [
+            lineas, self.partner_id.id, self.pricelist_id.id,
+            self.fiscal_position_id.id, self.currency_id.id,
+            self._loyalty_get_codes(), self._loyalty_get_choices(),
+            str(fields.Date.context_today(self)),
+        ]
+        return hashlib.sha1(json.dumps(datos, default=str).encode()).hexdigest()
+
+    def _loyalty_recompute(self, force=False):
+        """Rehace las líneas de premio con lo que dice el motor.
+
+        Solo mientras los productos se pueden cambiar: con un cobro
+        confirmado (o de terminal en curso, o factura) lo cobrado queda
+        congelado y ningún recálculo lo toca.
+
+        Returns:
+            bool: Si cambiaron las líneas de premio.
+        """
+        cambio = False
+        for order in self:
+            if order.state not in ("borrador", "tomado") or order._get_lines_locked_reason():
+                continue
+            if not order._loyalty_applies():
+                if order.loyalty_pending or order.loyalty_signature:
+                    order.sudo().write({"loyalty_pending": False, "loyalty_signature": False})
+                continue
+            firma = order._loyalty_signature()
+            if not force and firma == order.loyalty_signature:
+                continue
+            inicio = time.monotonic()
+            resultado = order._loyalty_shadow()
+            cambio |= order._loyalty_store(resultado, firma)
+            _logger.debug("pos_backend_loyalty: recálculo de %s en %.0f ms",
+                          order.name, (time.monotonic() - inicio) * 1000)
+        return cambio
+
+    def _loyalty_store(self, resultado, firma=None):
+        """Guarda el resultado del motor: líneas, premios para elegir y firma."""
+        self.ensure_one()
+        cambio = self._loyalty_write_result(resultado)
+        self.sudo().with_context(**{CTX_INTERNO: True}).write({
+            "loyalty_pending": json.dumps(resultado["pending"]) if resultado["pending"] else False,
+            "loyalty_signature": firma or self._loyalty_signature(),
+        })
+        return cambio
+
+    # ------------------------------------------------------------------
+    # Códigos y elección de premio (lo que pide la pantalla)
+    # ------------------------------------------------------------------
+    def _loyalty_check_editable(self):
+        self.ensure_one()
+        if self.state not in ("borrador", "tomado"):
+            raise UserError(_("El pedido ya no admite cambios en sus promociones."))
+        self._check_lines_editable()
+
+    def loyalty_add_code(self, code):
+        """Aplica un código (de programa o de cupón) al pedido.
+
+        El motor decide: si `_try_apply_code` da error, el código NO queda
+        guardado y el motivo vuelve tal cual lo dice Ventas.
+
+        Returns:
+            dict: {} si se aplicó, {"error": motivo} si no.
+        """
+        self._loyalty_check_editable()
+        code = (code or "").strip()
+        if not code:
+            return {"error": _("Ingresá un código.")}
+        codes = self._loyalty_get_codes()
+        if code in codes:
+            return {"error": _("Ese código ya está aplicado en este pedido.")}
+        self.sudo().with_context(**{CTX_INTERNO: True}).write(
+            {"loyalty_codes": json.dumps(codes + [code])})
+        resultado = self._loyalty_shadow()
+        if code in resultado["errors"]:
+            self.sudo().with_context(**{CTX_INTERNO: True}).write(
+                {"loyalty_codes": json.dumps(codes) if codes else False})
+            return {"error": resultado["errors"][code]}
+        self._loyalty_store(resultado)
+        return {}
+
+    def loyalty_remove_code(self, code):
+        """Saca un código y rehace las promociones sin él."""
+        self._loyalty_check_editable()
+        codes = [c for c in self._loyalty_get_codes() if c != code]
+        self.sudo().with_context(**{CTX_INTERNO: True}).write(
+            {"loyalty_codes": json.dumps(codes) if codes else False})
+        self._loyalty_recompute(force=True)
+        return {}
+
+    def loyalty_choose_reward(self, reward_id):
+        """El cajero elige el premio de un programa que ofrece varios (D5)."""
+        self._loyalty_check_editable()
+        ofrecidos = {
+            r["id"]: p["program_id"]
+            for p in self._loyalty_get_pending() for r in p["rewards"]
+        }
+        if reward_id not in ofrecidos:
+            raise UserError(_("Ese premio no está entre los que ofrece la promoción."))
+        programa = ofrecidos[reward_id]
+        Reward = self.env["loyalty.reward"].sudo()
+        choices = [
+            c for c in self._loyalty_get_choices()
+            if Reward.browse(c).exists().program_id.id != programa
+        ] + [reward_id]
+        self.sudo().with_context(**{CTX_INTERNO: True}).write(
+            {"loyalty_choices": json.dumps(choices)})
+        self._loyalty_recompute(force=True)
+        return {}
+
+    # ------------------------------------------------------------------
+    # El sombra
+    # ------------------------------------------------------------------
+    def _loyalty_shadow_vals(self):
+        """La venta que se simula: la misma que armaría `_create_sale_order`,
+        sin las líneas de premio (las pone el motor) y sin número."""
+        self.ensure_one()
+        vals = self._prepare_sale_order_vals()
+        premios = set(self.line_ids.filtered("is_reward_line").ids)
+        vals["order_line"] = [
+            comando for comando in vals["order_line"]
+            if comando[2].get("pos_backend_order_line_id") not in premios
+        ]
+        # SIN NÚMERO: el nombre por defecto consume la secuencia de ventas, y
+        # una secuencia «standard» no vuelve atrás con el rollback.
+        vals["name"] = "POS-SOMBRA"
+        # Un borrador sin sesión todavía no tiene la compañía de la caja.
+        vals["company_id"] = vals.get("company_id") or self.company_id.id or self.env.company.id
+        vals.pop("origin", None)
+        return vals
+
+    def _loyalty_engine_context(self):
+        return {
+            CTX_POS_BACKEND: True,
+            "tracking_disable": True,
+            "mail_create_nolog": True,
+            "mail_notrack": True,
+            "mail_auto_subscribe_no_notify": True,
+        }
+
+    def _loyalty_shadow(self):
+        """Corre el motor de Ventas sobre un sale.order que no queda.
+
+        Todo pasa dentro de un savepoint que SIEMPRE se revierte. Lo que sale
+        son valores sueltos (ids, números), nunca registros del sombra.
+
+        Los callbacks de precommit y postcommit del pedido (el seguimiento de
+        campos del chatter, por ejemplo) se guardan y se reponen: revertir el
+        savepoint los vacía, y no son del sombra sino de lo que el cajero hizo
+        antes en la misma llamada.
+
+        Returns:
+            dict: `lines` (valores de líneas de premio), `pending` (premios
+            para elegir) y `errors` ({código: motivo}).
+        """
+        self.ensure_one()
+        cr = self.env.cr
+        vals = self._loyalty_shadow_vals()
+        codes = self._loyalty_get_codes()
+        choices = set(self._loyalty_get_choices())
+        guardados = {
+            nombre: (list(cb._funcs), dict(cb.data))
+            for nombre, cb in (("precommit", cr.precommit), ("postcommit", cr.postcommit),
+                               ("postrollback", cr.postrollback))
+        }
+        sp = cr.savepoint()
+        try:
+            venta = (
+                self.env["sale.order"].sudo()
+                .with_company(vals["company_id"])
+                .with_context(**self._loyalty_engine_context())
+                .create(vals)
+            )
+            resultado = self._loyalty_run_engine(venta, codes, choices)
+        finally:
+            sp.close(rollback=True)
+            for nombre, (funcs, data) in guardados.items():
+                cb = getattr(cr, nombre)
+                cb._funcs.clear()
+                cb._funcs.extend(funcs)
+                cb.data.clear()
+                cb.data.update(data)
+        return resultado
+
+    def _loyalty_run_engine(self, venta, codes, choices):
+        """El motor sobre `venta` (sombra o real), con los códigos y premios.
+
+        Mismo orden que la pantalla de Ventas: programas automáticos, después
+        los códigos, después reclamar. Un cupón con un solo premio lo aplica;
+        con varios, aplica el que eligió el cajero o lo deja para elegir
+        (decisión 78). Devuelve valores sueltos.
+        """
+        venta._update_programs_and_rewards()
+        errores = {}
+        for code in codes:
+            res = venta._try_apply_code(code)
+            if "error" in res:
+                errores[code] = res["error"]
+        pendientes = {}
+        for _vuelta in range(MAX_VUELTAS):
+            aplicado = False
+            for coupon, rewards in venta._get_claimable_rewards().items():
+                if len(rewards) == 1:
+                    elegido = rewards
+                else:
+                    elegido = rewards.filtered(lambda r: r.id in choices)[:1]
+                if not elegido:
+                    pendientes[coupon.program_id.id] = {
+                        "program_id": coupon.program_id.id,
+                        "program": coupon.program_id.name,
+                        "rewards": [
+                            {"id": r.id, "description": r.description}
+                            for r in rewards
+                        ],
+                    }
+                    continue
+                if elegido.reward_type == "product" and len(elegido.reward_product_ids) > 1:
+                    # Premio con varios productos: elige el cajero (decisión
+                    # 78); por ahora el primero de los habilitados, que es lo
+                    # que hace Ventas sin asistente.
+                    pass
+                res = venta._apply_program_reward(elegido, coupon)
+                if "error" not in res:
+                    aplicado = True
+                    pendientes.pop(coupon.program_id.id, None)
+            if not aplicado:
+                break
+            venta._update_programs_and_rewards()
+        lineas = []
+        for linea in venta.order_line.filtered("reward_id"):
+            lineas.append({
+                "product_id": linea.product_id.id,
+                "description": linea.name,
+                "quantity": linea.product_uom_qty,
+                "price_unit": linea.price_unit,
+                "discount": linea.discount,
+                "tax_ids": sorted(linea.tax_ids.ids),
+                "loyalty_reward_id": linea.reward_id.id,
+                "loyalty_coupon_code": linea.coupon_id.code or False,
+            })
+        return {
+            "lines": lineas,
+            "pending": list(pendientes.values()),
+            "errors": errores,
+            "amount_total": venta.amount_total,
+        }
+
+    def _loyalty_line_key(self, vals):
+        moneda = self.currency_id or self.company_id.currency_id
+        return (
+            vals["product_id"], vals["loyalty_reward_id"],
+            round(vals["quantity"], 6), moneda.round(vals["price_unit"]),
+            round(vals["discount"] or 0.0, 6), tuple(sorted(vals["tax_ids"])),
+        )
+
+    def _loyalty_write_result(self, resultado):
+        """Deja en el pedido las líneas de premio del resultado.
+
+        Si son las mismas que ya están, no toca nada (no cambia ningún id,
+        no dispara el recálculo de Getnet). Si cambian, borra las viejas y
+        crea las nuevas.
+
+        Returns:
+            bool: Si cambiaron.
+        """
+        self.ensure_one()
+        actuales = self._loyalty_lines()
+        antes = sorted(
+            self._loyalty_line_key({
+                "product_id": l.product_id.id, "loyalty_reward_id": l.loyalty_reward_id.id,
+                "quantity": l.quantity, "price_unit": l.price_unit,
+                "discount": l.discount, "tax_ids": l.tax_ids.ids,
+            })
+            for l in actuales
+        )
+        despues = sorted(self._loyalty_line_key(v) for v in resultado["lines"])
+        if antes == despues:
+            return False
+        Line = self.env["pos_backend.order.line"].sudo().with_context(
+            pos_backend_authorized=True, **{CTX_INTERNO: True})
+        Line.browse(actuales.ids).unlink()
+        Line.create([
+            {
+                "order_id": self.id,
+                "product_id": v["product_id"],
+                "description": v["description"],
+                "quantity": v["quantity"],
+                "qty_to_deliver": v["quantity"] if v["price_unit"] >= 0 else 0.0,
+                "price_unit": v["price_unit"],
+                "discount": v["discount"],
+                "tax_ids": [(6, 0, v["tax_ids"])],
+                "is_reward_line": True,
+                "loyalty_reward_id": v["loyalty_reward_id"],
+                "loyalty_coupon_code": v["loyalty_coupon_code"],
+            }
+            for v in resultado["lines"]
+        ])
+        self.invalidate_recordset(["amount_total", "amount_pending"])
+        return True
+
+    # ------------------------------------------------------------------
+    # Disparadores
+    # ------------------------------------------------------------------
+    @api.model_create_multi
+    def create(self, vals_list):
+        pedidos = super(PosBackendOrder, self.with_context(**{CTX_DIFERIDO: True})).create(
+            vals_list)
+        pedidos = pedidos.with_env(self.env)
+        if not self.env.context.get(CTX_INTERNO):
+            pedidos._loyalty_recompute()
+        return pedidos
+
+    def write(self, vals):
+        if self.env.context.get(CTX_INTERNO) or not CAMPOS_DE_PEDIDO & set(vals):
+            return super().write(vals)
+        res = super(PosBackendOrder, self.with_context(**{CTX_DIFERIDO: True})).write(vals)
+        if not self.env.context.get(CTX_DIFERIDO):
+            self._loyalty_recompute()
+        return res
