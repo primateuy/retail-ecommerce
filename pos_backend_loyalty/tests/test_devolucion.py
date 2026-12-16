@@ -249,6 +249,9 @@ class TestDevolucionCondiciones(LoyaltyBase):
         sup = cls._usuario("sup_loyalty_dev", grupo)
         cls.supervisor = cls.env["hr.employee"].create(
             {"name": "Sup loyalty dev", "user_id": sup.id, "pin": "4321"})
+        # Decisión 99 (3a): el supervisor lo es de un local, por las cajas
+        # que tiene a cargo. Este, de la OTRA caja del local.
+        cls.caja_b.responsible_employee_ids = [(4, cls.supervisor.id)]
 
     def setUp(self):
         super().setUp()
@@ -480,8 +483,10 @@ class TestDevolucionCondiciones(LoyaltyBase):
         self.assertFalse(datos.get("notices"), "ya no se puede devolver el regalo")
 
     def test_un_supervisor_edita_una_linea_con_un_programa_activo(self):
-        """Lo que pos_backend deja escribir no revienta por la promoción: el
-        recálculo lee las líneas que el supervisor no ve (otra caja)."""
+        """Lo que pos_backend deja escribir no revienta por la promoción: un
+        supervisor de otra caja del local edita el borrador y el recálculo
+        corre. Desde la decisión 99 (3a) quien escribe una línea ve todas las
+        del pedido (las reglas de línea son por pedido)."""
         self._porcentaje("Auto 10", 10)
         pedido = self._pedido((self.camisa, 1), (self.media, 1))
         linea = self._linea(pedido, self.camisa)

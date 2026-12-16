@@ -138,10 +138,16 @@ class TestE2EPosBackendGetnet(TransactionCase):
         sesion = self.env['pos_backend.session'].sudo().search(
             [('box_id', '=', self.box.id), ('state', '=', 'open')], limit=1)
         if not sesion:
-            sesion = self.env['pos_backend.session'].sudo().create({
-                'box_id': self.box.id,
-                'name': 'SES-E2E-%s' % uuid.uuid4().hex[:6],
-            })
+            # Decisión 99 de pos_backend: se cobra desde la caja que tomó el
+            # pedido. La abre el manager que cobra, con `_open` y su ficha de
+            # responsable de la caja, como en la pantalla.
+            ficha = self.env['hr.employee'].create({
+                'name': 'Manager E2E', 'user_id': self.manager.id,
+                'pos_backend_role': 'manager'})
+            self.box.responsible_employee_ids = [(4, ficha.id)]
+            self.local.cashier_ids = [(4, ficha.id)]
+            sesion = self.env['pos_backend.session'].with_user(
+                self.manager)._open(self.box.id, [], employee_id=ficha.id)
         return sesion
 
     def _pedido_tomado(self, monto=1200.0):
