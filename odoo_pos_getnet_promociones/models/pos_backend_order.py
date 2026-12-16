@@ -150,7 +150,7 @@ class PosBackendOrder(models.Model):
         if not promocion:
             return
         grupos = {}
-        for linea in self._get_discountable_lines():
+        for linea in self._getnet_lineas_base():
             clave = tuple(sorted(linea.tax_ids.ids))
             neto = linea.price_unit * linea.quantity * (1 - linea.discount / 100)
             grupos[clave] = grupos.get(clave, 0.0) + neto
@@ -172,6 +172,20 @@ class PosBackendOrder(models.Model):
             })
         Line.create(vals)
         self.invalidate_recordset(['amount_total', 'amount_pending'])
+
+    def _getnet_lineas_base(self):
+        """Las líneas sobre las que se calcula el porcentaje de la tarjeta.
+
+        Todas menos las de la propia promoción: también las de OTRA promoción
+        (un programa de Ventas en el POS, `pos_backend_loyalty`). La de
+        tarjeta va sobre lo que queda después de esa, no sobre el bruto
+        (decisión 76): con 10 % del programa y 15 % de la tarjeta, sobre 100
+        se cobra 76,50 y no 75. Un regalo (precio con 100 % de descuento)
+        suma cero. Sin otras promociones es lo mismo que
+        `_get_discountable_lines()`.
+        """
+        self.ensure_one()
+        return self.line_ids.filtered(lambda linea: not linea.getnet_promocion_id)
 
     def _getnet_quitar_promocion(self, registrar=True, motivo=''):
         """Saca la promoción: borra SUS líneas y nada más."""
