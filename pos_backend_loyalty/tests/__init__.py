@@ -2,3 +2,4 @@
 from . import test_canal
 from . import test_motor
 from . import test_codigos
+from . import test_venta

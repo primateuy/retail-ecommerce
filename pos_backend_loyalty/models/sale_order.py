@@ -11,6 +11,18 @@ CTX_POS_BACKEND = "pos_backend_loyalty"
 class SaleOrder(models.Model):
     _inherit = "sale.order"
 
+    def _pos_backend_is_pos_sale(self):
+        """Si la venta es del POS Backend: por el contexto (el sombra y el
+        cobro) o por sus líneas, que nacen atadas al pedido del POS.
+
+        Lo segundo es lo que cubre `action_confirm`: sale_loyalty vuelve a
+        correr el motor al confirmar, sin nuestro contexto, y sin esto
+        buscaría los programas de Ventas.
+        """
+        if self.env.context.get(CTX_POS_BACKEND):
+            return True
+        return bool(self and self.order_line.pos_backend_order_line_id)
+
     def _pos_backend_swap_channel(self, domain, field):
         """Cambia «disponible en Ventas» por «disponible en POS Backend».
 
@@ -20,7 +32,7 @@ class SaleOrder(models.Model):
         el POS Backend no aplica. Así un programa solo de Ventas no entra
         nunca en una venta del mostrador, ni en el ticket ni al confirmar.
         """
-        if not self.env.context.get(CTX_POS_BACKEND):
+        if not self._pos_backend_is_pos_sale():
             return domain
         nuevo = []
         for hoja in domain:

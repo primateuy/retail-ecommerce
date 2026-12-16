@@ -449,3 +449,100 @@ class PosBackendOrder(models.Model):
         if not self.env.context.get(CTX_DIFERIDO):
             self._loyalty_recompute()
         return res
+
+    # ------------------------------------------------------------------
+    # La venta real (§3.4 y §3.5)
+    # ------------------------------------------------------------------
+    def _prepare_sale_order_vals(self):
+        """Los premios del programa NO viajan como líneas: el motor los vuelve
+        a poner en la venta real, con su `reward_id` y su cupón, para que los
+        usos, las `loyalty.card` y el historial queden como en Ventas."""
+        vals = super()._prepare_sale_order_vals()
+        premios = set(self.line_ids.filtered("loyalty_reward_id").ids)
+        if premios:
+            vals["order_line"] = [
+                comando for comando in vals["order_line"]
+                if comando[2].get("pos_backend_order_line_id") not in premios
+            ]
+        return vals
+
+    def _prepare_sale_order_line_vals(self, line):
+        """Otra promoción del POS (la de tarjeta Getnet) llega a la venta
+        como una línea común: el motor no la cuenta (ver sale.order)."""
+        vals = super()._prepare_sale_order_line_vals(line)
+        if line.is_reward_line and not line.loyalty_reward_id:
+            vals["pos_backend_ignore_loyalty"] = True
+        return vals
+
+    def _loyalty_has_engine_data(self):
+        self.ensure_one()
+        return bool(self._loyalty_lines() or self._loyalty_get_codes())
+
+    def _before_confirm_sale_order(self, sale_order):
+        """El motor sobre la venta real, con los códigos y premios del pedido.
+
+        Cada línea de premio de la venta queda atada a la del pedido
+        (`pos_backend_order_line_id`): de ahí sale lo que se entrega del
+        regalo y lo que el comprobante dice de la línea.
+        """
+        super()._before_confirm_sale_order(sale_order)
+        if not self._loyalty_has_engine_data():
+            return
+        venta = sale_order.with_context(**self._loyalty_engine_context())
+        self._loyalty_run_engine(venta, self._loyalty_get_codes(),
+                                 set(self._loyalty_get_choices()))
+        libres = self._loyalty_lines()
+        for linea in venta.order_line.filtered("reward_id"):
+            par = libres.filtered(
+                lambda l: l.loyalty_reward_id == linea.reward_id
+                and l.product_id == linea.product_id
+                and set(l.tax_ids.ids) == set(linea.tax_ids.ids)
+                and not float_compare(l.quantity, linea.product_uom_qty, precision_digits=6)
+            )[:1]
+            if par:
+                linea.pos_backend_order_line_id = par.id
+                libres -= par
+        # ANTES de confirmar: confirmar ya genera el remito, mueve los puntos
+        # del cupón y encola el aviso al cliente.
+        self._loyalty_check_sale_total(venta)
+
+    def _create_sale_order(self):
+        """Y otra vez después de confirmar: sale_loyalty corre el motor de
+        nuevo en `action_confirm`, y lo que factura es lo que quedó ahí."""
+        sale_order = super()._create_sale_order()
+        self._loyalty_check_sale_total(sale_order.sudo())
+        return sale_order
+
+    def _loyalty_check_sale_total(self, sale_order):
+        """LA VENTA TIENE QUE DAR LO QUE SE COBRÓ (§3.5).
+
+        Lo cobrado se calculó con el sombra. Si la venta real da otra cosa
+        (una promoción venció entre el cobro y el cierre, otra caja agotó el
+        cupón), facturarla cambiaría el comprobante sin que nadie lo vea: se
+        frena antes de facturar y no se asienta nada.
+
+        Raises:
+            UserError: Con lo cobrado, lo que daría la venta y qué premio
+                cambió.
+        """
+        self.ensure_one()
+        if not self._loyalty_has_engine_data() and not sale_order.order_line.reward_id:
+            return
+        cobrado = sum(self._get_sale_lines().mapped("price_total"))
+        moneda = sale_order.currency_id
+        en_pedido = sorted(self._loyalty_lines().loyalty_reward_id.ids)
+        en_venta = sorted(sale_order.order_line.reward_id.ids)
+        if not moneda.compare_amounts(cobrado, sale_order.amount_total) and en_pedido == en_venta:
+            return
+        Reward = self.env["loyalty.reward"].sudo()
+        faltan = Reward.browse(sorted(set(en_pedido) - set(en_venta)))
+        sobran = Reward.browse(sorted(set(en_venta) - set(en_pedido)))
+        cambios = [_("ya no vale: %s", r.program_id.name) for r in faltan] + [
+            _("apareció: %s", r.program_id.name) for r in sobran]
+        raise UserError(_(
+            "No se cierra el pedido %(pedido)s: se cobró %(cobrado)s y la venta "
+            "daría %(venta)s. Las promociones cambiaron entre el cobro y el cierre "
+            "(%(cambios)s). No se asentó nada: revisá el pedido con el cliente.",
+            pedido=self.name, cobrado=moneda.format(cobrado),
+            venta=moneda.format(sale_order.amount_total),
+            cambios="; ".join(cambios) or _("mismo premio, otro importe")))
