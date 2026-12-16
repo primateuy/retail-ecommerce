@@ -32,13 +32,18 @@ class TestLimiteContacto(T8Base):
             {"name": "Cliente con documento B39", "country_id": uy.id, "vat": "219999830019"})
         if "es_receptor" in cls.con_cedula._fields:
             cls.con_cedula.es_receptor = True
+        cls.cajero = cls._usuario("cajero_b39", cls.env.ref("pos_backend.group_pos_cashier"))
+        empleado = cls.env["hr.employee"].create({
+            "name": "Cajero B39", "user_id": cls.cajero.id, "pos_backend_role": "cashier"})
+        cls.caja_a.responsible_employee_ids = [(4, empleado.id)]
+        cls.local.cashier_ids = [(4, empleado.id)]
         cls.servicio = cls.env["product.product"].create(
             {"name": "Servicio B39", "type": "service", "taxes_id": [(5, 0, 0)],
              "sale_ok": True})
 
     def setUp(self):
         super().setUp()
-        self._abrir(self.caja_a, self.user_a)
+        self._abrir(self.caja_a, self.cajero)
 
     def _tope(self, partner, monto, moneda=None):
         partner.write({"pos_fe_amount_limit_control": True,
@@ -89,21 +94,54 @@ class TestLimiteContacto(T8Base):
         """El pedido ya está tomado y el cajero cambia al cliente por el
         genérico (con tope), o alguien carga el tope en ese momento."""
         pedido = self._pedido(self.consumidor, 6800.0)
-        pedido.with_user(self.user_a).action_send_to_collect()
-        pedido.with_user(self.user_a).action_take()
+        pedido.with_user(self.cajero).action_send_to_collect()
+        pedido.with_user(self.cajero).action_take()
         self._tope(self.consumidor, 1000.0)
-        app = self.env["pos_backend.app"].with_user(self.user_a)
+        app = self.env["pos_backend.app"].with_user(self.cajero)
         # Antes del primer peso.
         with self.assertRaisesRegex(UserError, "monto máximo FE"):
             app.add_payment_line(pedido.id, self.efectivo_a.id, 6800.0)
         # Y en el cierre, que es el punto único de los dos caminos de cobro.
         with self.assertRaisesRegex(UserError, "monto máximo FE"):
-            pedido.with_user(self.user_a)._check_receptor_identified()
+            pedido.with_user(self.cajero)._check_receptor_identified()
 
     def test_el_tope_vale_aunque_el_contacto_tenga_documento(self):
-        """Como en el estándar: el tope es del contacto, no del documento."""
+        """Como en el estándar: el tope es del contacto, no del documento. Y
+        entonces la salida no es pedir la cédula (ya la tiene): es otro
+        cliente, y el botón y el cartel lo dicen."""
         self._tope(self.con_cedula, 1000.0)
-        self.assertTrue(self._requisito(self._pedido(self.con_cedula, 6800.0))["needs_document"])
+        pedido = self._pedido(self.con_cedula, 6800.0)
+        requisito = self._requisito(pedido)
+        self.assertTrue(requisito["needs_document"])
+        self.assertTrue(requisito["is_identified"])
+        self.assertIn("rige aunque tenga documento", requisito["reason"])
+        self.assertNotIn("Pedile la cédula", requisito["reason"])
+        self.assertEqual(pedido.with_user(self.user_a)._get_queue_blocked_reason(),
+                         "Elegí otro cliente.")
+
+    def test_el_aviso_de_la_ui_no_acompana_al_tope_del_contacto(self):
+        """Sin cotización de la UI el piso de DGI trae un aviso de
+        configuración; un freno que es SOLO del tope del contacto no lo
+        lleva, porque no lo explica."""
+        self.env["res.currency.rate"].search([("currency_id", "=", self.uyi.id)]).unlink()
+        self._tope(self.con_cedula, 1000.0)
+        requisito = self._requisito(self._pedido(self.con_cedula, 6800.0))
+        self.assertTrue(requisito["needs_document"])
+        self.assertEqual(requisito["config_warning"], "")
+
+    def test_devolucion_y_cambio_quedan_afuera(self):
+        """Como el estándar (`isRefund`): la venta devuelta ya pasó el control."""
+        self._tope(self.consumidor, 1000.0)  # $ 6.720
+        devolucion = self.env["pos_backend.order"].with_user(self.user_a).create({
+            "partner_id": self.consumidor.id, "local_id": self.local.id,
+            "pricelist_id": self.lista_pesos.id, "is_return": True})
+        self.env["pos_backend.order.line"].with_user(self.user_a).create({
+            "order_id": devolucion.id, "product_id": self.servicio.id,
+            "quantity": -1, "price_unit": 9000.0, "qty_to_deliver": 0.0})
+        self.assertTrue(devolucion.is_return)
+        self.assertLess(devolucion.amount_untaxed, 0)
+        self.assertIsNone(devolucion._get_partner_fe_limit())
+        self.assertFalse(self._requisito(devolucion)["needs_document"])
 
     def test_tope_en_dolares_convertido_a_hoy(self):
         self._tope(self.consumidor, 100.0, self.usd)  # USD 100 = $ 4.061
@@ -136,15 +174,24 @@ class TestLimiteContacto(T8Base):
         pedido = self._pedido(self.caja_a.generic_partner_id, 6800.0)
         self.assertTrue(self._requisito(pedido)["needs_document"])
 
-    def test_la_pantalla_lo_recibe_como_cajero(self):
-        cajero = self._usuario("cajero_b39", self.env.ref("pos_backend.group_pos_cashier"))
+    def test_la_pantalla_y_el_cobro_como_cajero(self):
+        """El cajero no tiene acceso a la ficha del contacto: la pantalla
+        recibe el aviso y el cobro frena igual, corriendo COMO cajero."""
         self._tope(self.consumidor, 1000.0)
         pedido = self._pedido(self.consumidor, 6800.0)
-        datos = self.env["pos_backend.app"].with_user(self.user_a).get_order_data(pedido.id)
+        app = self.env["pos_backend.app"].with_user(self.cajero)
+        datos = app.get_order_data(pedido.id)
         self.assertTrue(datos["receptor"]["needs_document"])
         self.assertEqual(datos["receptor"]["partner_limit"], self._rotulo(self.uyi, 1000.0))
-        # El cajero no lee la ficha entera del contacto: el tope se lee en sudo.
-        self.assertTrue(pedido.with_user(cajero).sudo(False)._get_partner_fe_limit()["exceeded"])
+        self.assertIn("monto máximo FE", datos["receptor"]["reason"])
+        # Que el tope aparezca con el pedido ya en caja (se carga ahora).
+        self.consumidor.pos_fe_amount_limit_control = False
+        pedido.with_user(self.cajero).action_send_to_collect()
+        pedido.with_user(self.cajero).action_take()
+        self.consumidor.pos_fe_amount_limit_control = True
+        with self.assertRaisesRegex(UserError, "monto máximo FE"):
+            app.add_payment_line(pedido.id, self.efectivo_a.id, 6800.0)
+        self.assertFalse(pedido.payment_line_ids)
 
     def test_si_los_dos_aplican_el_motivo_es_el_de_dgi(self):
         """Tope del contacto en 1.000 UI y una venta de 5.100 UI: superan los

@@ -27,9 +27,15 @@ class PosBackendOrder(models.Model):
         partner = self.partner_id.sudo()
         if not partner.pos_fe_amount_limit_control:
             return None
+        # Devoluciones y cambios, fuera, como en el estándar (que saltea
+        # `isRefund`): la venta que se devuelve ya pasó el control, y la nota
+        # de crédito la mira la localización al emitir. Sin `abs`: un neto
+        # negativo nunca supera un tope.
+        if self.is_return:
+            return None
         company = self.local_id.company_id or self.env.company
         moneda_compania = company.currency_id
-        neto = abs(self.currency_id._convert(
+        neto = (self.currency_id._convert(
             self.amount_untaxed, moneda_compania, company,
             fields.Date.context_today(self),
         ))
@@ -61,14 +67,28 @@ class PosBackendOrder(models.Model):
         tope = self._get_partner_fe_limit()
         if not tope or not tope["exceeded"]:
             return requisito
+        cliente = self.partner_id.sudo().display_name
+        if requisito.get("is_identified"):
+            # El tope es del contacto y vale aunque tenga documento: pedirle
+            # la cédula no destraba nada, la salida es facturarle a otro.
+            motivo = _(
+                "Esta venta supera el monto máximo FE de %(cliente)s (%(tope)s, "
+                "sin IVA), que rige aunque tenga documento. Para cobrarla, "
+                "elegí otro cliente.", cliente=cliente, tope=tope["label"])
+            accion = _("Elegí otro cliente.")
+        else:
+            motivo = _(
+                "Esta venta supera el monto máximo FE de %(cliente)s (%(tope)s, "
+                "sin IVA). Pedile la cédula o el RUT al cliente y elegilo antes "
+                "de cobrar.", cliente=cliente, tope=tope["label"])
+            accion = _("Pedile la cédula al cliente.")
         return dict(
             requisito,
             needs_document=True,
             partner_limit=tope["label"],
-            reason=_(
-                "Esta venta supera el monto máximo FE de %(cliente)s (%(tope)s, "
-                "sin IVA). Elegí un cliente con documento antes de cobrar.",
-                cliente=self.partner_id.sudo().display_name,
-                tope=tope["label"],
-            ),
+            action=accion,
+            # El aviso de configuración de la UI es del piso de DGI: este
+            # freno no depende de la UI y ese texto no lo explicaría.
+            config_warning="",
+            reason=motivo,
         )
