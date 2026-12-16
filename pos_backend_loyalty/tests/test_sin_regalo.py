@@ -201,3 +201,45 @@ class TestSinRegaloVenta(_RegaloAElegir):
         pedido = self._pedido((self.camisa, 1))
         with self.assertRaisesRegex(UserError, "Falta elegir el premio"):
             self._cobrar(pedido)
+
+    def test_devolver_una_venta_con_sin_regalo(self):
+        """075: la devolución de una venta con «Sin regalo» devuelve lo cobrado,
+        sin líneas de premio que no existieron."""
+        premio = self._regalo_a_elegir()
+        pedido = self._pedido((self.camisa, 1))
+        app = self.env["pos_backend.app"].with_user(self.user_a)
+        app.loyalty_decline_reward(pedido.id, premio.program_id.id)
+        self._cobrar(pedido)
+        linea = pedido.line_ids.filtered(lambda l: l.product_id == self.camisa)
+        hecho = app.process_return(
+            pedido.id, [{"line_id": linea.id, "quantity": 1}], session_id=self.sesion.id)
+        devolucion = self.env["pos_backend.order"].sudo().browse(hecho["order"]["id"])
+        self.assertAlmostEqual(devolucion.amount_total, -100.0)
+        self.assertFalse(devolucion.line_ids.filtered("loyalty_reward_id"))
+        nota = devolucion.invoice_ids.filtered(lambda m: m.move_type == "out_refund")
+        self.assertAlmostEqual(nota.amount_total, 100.0)
+
+    def test_un_codigo_con_varios_premios_declinado(self):
+        """075: un código que ofrece elegir entre dos premios se puede declinar:
+        no aplica ninguno, el cobro no frena y la venta es por el total."""
+        programa = self._programa("Código varios 98", {
+            "reward_type": "discount", "discount": 10, "discount_mode": "percent",
+            "discount_applicability": "order"},
+            {"mode": "with_code", "code": "B2-VARIOS"},
+            program_type="promo_code", trigger="with_code")
+        programa.reward_ids = [(0, 0, {
+            "reward_type": "product", "reward_product_id": self.media.id,
+            "reward_product_qty": 1})]
+        self.assertEqual(len(programa.reward_ids), 2)
+        pedido = self._pedido((self.camisa, 1))
+        self.assertEqual(pedido.with_user(self.user_a).loyalty_add_code("B2-VARIOS"), {})
+        pendientes = pedido._loyalty_get_pending()
+        self.assertEqual([p["program_id"] for p in pendientes], [programa.id])
+        self.env["pos_backend.app"].with_user(self.user_a).loyalty_decline_reward(
+            pedido.id, programa.id)
+        self.assertFalse(pedido._loyalty_get_pending())
+        self.assertFalse(pedido.line_ids.filtered("loyalty_reward_id"))
+        self.assertAlmostEqual(pedido.amount_total, 100.0)
+        venta, factura = self._cobrar(pedido)
+        self.assertAlmostEqual(factura.amount_total, 100.0)
+        self.assertFalse(venta.order_line.filtered("reward_id"))
