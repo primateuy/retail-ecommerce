@@ -172,6 +172,22 @@ class TestDevolucion(LoyaltyBase):
         self.assertAlmostEqual(reembolso, 0.0, msg="tope: lo que se devuelve")
         self.assertRegex(" ".join(previa["notices"]), r"\b50[,.]00")
 
+    def test_otras_promociones_bajan_el_tope_del_regalo(self):
+        """El punto de extensión del tope (C1b): sin otra promoción en el
+        pedido da 0 y nada cambia; lo que diga se resta del tope, así el
+        regalo descontado nunca deja saldo a cobrar."""
+        Order = type(self.env["pos_backend.order"])
+        pedido = self._venta_dos_por_uno()
+        linea = self._linea(pedido, self.media)
+        self.assertEqual(pedido.sudo()._loyalty_return_other_parts({linea: 1.0}, []), 0.0)
+        with patch.object(Order, "_loyalty_return_other_parts",
+                          lambda self, devueltas, partes: 20.0):
+            devolucion, reembolso, previa = self._devolver(pedido, self._specs((linea, 1)))
+        descontado = devolucion.line_ids.filtered("loyalty_gift_deduction")
+        self.assertAlmostEqual(-descontado.price_unit, 30.0, msg="tope: 50 − 20 de la otra")
+        self.assertAlmostEqual(reembolso, 20.0)
+        self.assertRegex(" ".join(previa["notices"]), r"\b30[,.]00")
+
     def test_con_la_otra_politica_no_se_descuenta(self):
         Order = type(self.env["pos_backend.order"])
         pedido = self._venta_dos_por_uno()

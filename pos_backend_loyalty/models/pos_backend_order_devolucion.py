@@ -142,6 +142,10 @@ class PosBackendOrder(models.Model):
                 v["price_unit"], 1.0, Tax.browse(v["tax_ids"][0][2]),
                 self.env["product.product"].browse(v["product_id"]))
             for v in partes)
+        # Lo que otras promociones del pedido le restan a la devolución (la
+        # de tarjeta, con el puente de Getnet): el tope es lo que de verdad
+        # se devuelve.
+        reembolso -= self._loyalty_return_other_parts(devueltas, partes)
         regalos = []
         # En un CAMBIO la pantalla no muestra el aviso: el regalo no se
         # descuenta en silencio (el cambio con premio queda fuera de C1).
@@ -149,6 +153,19 @@ class PosBackendOrder(models.Model):
                 and not self.env.context.get(CTX_CAMBIO)):
             regalos = self._loyalty_return_gift_deductions(devueltas, max(reembolso, 0.0))
         return partes + regalos
+
+    def _loyalty_return_other_parts(self, devueltas, partes):
+        """Lo que OTRAS promociones del pedido le restan a esta devolución,
+        en positivo y con impuestos (I37 C1b). Es el punto de extensión del
+        tope del regalo: sin otras promociones, 0, y nada cambia. El puente
+        con las promociones de tarjeta (`pos_backend_loyalty_getnet`) le suma
+        la parte de la tarjeta.
+
+        Args:
+            devueltas: {línea del pedido: cantidad que vuelve}.
+            partes: las partes del programa de esta devolución (valores).
+        """
+        return 0.0
 
     def _loyalty_amount_with_taxes(self, price_unit, quantity, impuestos, producto):
         """Importe con impuestos de una línea, como lo calcula el motor."""
