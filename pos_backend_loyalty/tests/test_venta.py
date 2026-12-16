@@ -82,6 +82,41 @@ class TestVenta(LoyaltyBase):
             app.finalize_order(pedido.id)
         self.assertNotEqual(pedido.state, "finalizado")
 
+    def test_dos_por_uno_en_dolares_el_regalo_sale_en_cero_hasta_la_factura(self):
+        """El «0,74» de B (C3): en el spike, el regalo de una lista en dólares
+        mostraba 0,74, que es $ 30 de lista / 40,61, el precio UNITARIO del
+        regalo convertido, no lo cobrado. Acá, de punta a punta: el regalo
+        lleva el precio de lista en dólares, descuento 100 % y total cero, en
+        el pedido, en la venta y en la factura; y se cobra solo la paga."""
+        from odoo.addons.pos_backend.tests.test_pos_backend_t8_egreso import TC_DOLAR
+        self._dos_por_uno(self.media)
+        precio = round(50.0 / TC_DOLAR, 2)
+        pedido = self._pedido((self.media, 2, precio), lista=self.lista_usd)
+        regalo = self._premios(pedido)
+        self.assertAlmostEqual(regalo.price_unit, 50.0 / TC_DOLAR, places=2,
+                               msg="el precio de lista en dólares, no en pesos")
+        self.assertEqual(regalo.discount, 100.0)
+        self.assertAlmostEqual(regalo.price_total, 0.0)
+        cobrado = pedido.amount_total
+        self.assertAlmostEqual(cobrado, 2 * precio, places=2)
+        app = self.env["pos_backend.app"].with_user(self.user_a)
+        pedido.with_user(self.user_a).action_send_to_collect()
+        pedido.with_user(self.user_a).action_take()
+        app.get_payment_screen_data(pedido.id)
+        app.add_payment_line(pedido.id, self.efectivo_usd.id, cobrado)
+        app.finalize_order(pedido.id)
+        self.assertEqual(pedido.state, "finalizado")
+        venta = pedido.sudo().sale_order_id
+        factura = pedido.sudo().invoice_ids.filtered(lambda m: m.move_type == "out_invoice")
+        self.assertEqual(factura.currency_id, self.usd)
+        self.assertAlmostEqual(factura.amount_total, cobrado, places=2)
+        en_venta = venta.order_line.filtered("reward_id")
+        self.assertAlmostEqual(en_venta.price_subtotal, 0.0)
+        en_factura = factura.invoice_line_ids.filtered(lambda l: l.discount == 100.0)
+        self.assertEqual((en_factura.product_id, en_factura.quantity), (self.media, 1.0))
+        self.assertAlmostEqual(en_factura.price_subtotal, 0.0)
+        self.assertAlmostEqual(en_factura.price_unit, 50.0 / TC_DOLAR, places=2)
+
     def test_un_programa_solo_de_ventas_no_entra_al_confirmar(self):
         self._porcentaje("Solo Ventas", 50, pos_backend_ok=False, sale_ok=True)
         self._porcentaje("Auto 10", 10)
