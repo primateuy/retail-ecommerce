@@ -50,8 +50,13 @@ class TestLimiteContacto(T8Base):
                        "pos_fe_max_amount_currency_id": (moneda or self.uyi).id,
                        "pos_fe_max_amount": monto})
 
-    def _pedido(self, partner, importe, lista=None):
-        pedido = self.env["pos_backend.order"].with_user(self.user_a).create({
+    def _pedido(self, partner, importe, lista=None, usuario=None):
+        """`usuario`: quien arma el pedido. El cajero que después lo cobra
+        tiene que poder leerlo por las reglas (lo arma él, o le llega en
+        pendiente de cobro): un borrador ajeno no lo ve (decisión 97). La
+        línea con su importe la carga siempre `user_a` (back office): el
+        cajero no elige el precio unitario."""
+        pedido = self.env["pos_backend.order"].with_user(usuario or self.user_a).create({
             "partner_id": partner.id, "local_id": self.local.id,
             "pricelist_id": (lista or self.lista_pesos).id})
         self.env["pos_backend.order.line"].with_user(self.user_a).create({
@@ -93,7 +98,7 @@ class TestLimiteContacto(T8Base):
     def test_el_tope_que_aparece_con_el_pedido_en_caja_frena_cobro_y_cierre(self):
         """El pedido ya está tomado y el cajero cambia al cliente por el
         genérico (con tope), o alguien carga el tope en ese momento."""
-        pedido = self._pedido(self.consumidor, 6800.0)
+        pedido = self._pedido(self.consumidor, 6800.0, usuario=self.cajero)
         pedido.with_user(self.cajero).action_send_to_collect()
         pedido.with_user(self.cajero).action_take()
         self._tope(self.consumidor, 1000.0)
@@ -178,7 +183,7 @@ class TestLimiteContacto(T8Base):
         """El cajero no tiene acceso a la ficha del contacto: la pantalla
         recibe el aviso y el cobro frena igual, corriendo COMO cajero."""
         self._tope(self.consumidor, 1000.0)
-        pedido = self._pedido(self.consumidor, 6800.0)
+        pedido = self._pedido(self.consumidor, 6800.0, usuario=self.cajero)
         app = self.env["pos_backend.app"].with_user(self.cajero)
         datos = app.get_order_data(pedido.id)
         self.assertTrue(datos["receptor"]["needs_document"])
