@@ -463,7 +463,15 @@ class PosBackendOrder(models.Model):
                         }
                         continue
                     extra["product"] = producto
-                res = venta._apply_program_reward(elegido, coupon, **extra)
+                try:
+                    res = venta._apply_program_reward(elegido, coupon, **extra)
+                except UserError:
+                    # «No hay nada para descontar»: un descuento sobre
+                    # productos que el ticket todavía no tiene (programa
+                    # «solo sobre C» con solo A). Como el estándar en
+                    # _update_programs_and_rewards: no corresponde y nada
+                    # más; antes rompía el alta de la línea (C1b).
+                    continue
                 if "error" not in res:
                     aplicado = True
                     pendientes.pop(coupon.program_id.id, None)

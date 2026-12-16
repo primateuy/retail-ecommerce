@@ -19,6 +19,25 @@ _logger = logging.getLogger(__name__)
 @tagged("post_install", "-at_install")
 class TestMotor(LoyaltyBase):
 
+    def test_un_descuento_sobre_productos_que_no_estan_no_rompe_el_ticket(self):
+        """Programa 10 % solo sobre la Camisa. Un ticket con solo la Media:
+        el motor de Ventas dice «No hay nada para descontar»; antes eso
+        cortaba el alta de la línea. Ahora no corresponde y nada más, como
+        en el estándar; al agregar la Camisa, el premio aparece."""
+        self._programa("10 solo Camisa", {
+            "reward_type": "discount", "discount": 10, "discount_mode": "percent",
+            "discount_applicability": "specific",
+            "discount_product_ids": [(6, 0, self.camisa.ids)]})
+        pedido = self._pedido((self.media, 1))
+        self.assertEqual(len(self._productos(pedido)), 1)
+        self.assertFalse(self._premios(pedido))
+        self.assertAlmostEqual(pedido.amount_total, 50.0)
+        self.env["pos_backend.order.line"].with_user(self.user_a).create({
+            "order_id": pedido.id, "product_id": self.camisa.id, "quantity": 1,
+            "price_unit": 100.0})
+        self.assertEqual(len(self._premios(pedido)), 1)
+        self.assertAlmostEqual(pedido.amount_total, 140.0)
+
     def test_automatico_por_pedido(self):
         self._porcentaje("Auto 10", 10)
         pedido = self._pedido((self.camisa, 2))
