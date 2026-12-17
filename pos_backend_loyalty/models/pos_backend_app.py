@@ -116,7 +116,12 @@ class PosBackendApp(models.AbstractModel):
         # Decisión 99 (3c): el motor corre en sudo y reescribe las líneas de
         # premio; antes, quien quiere el cobro tiene que poder escribir el
         # pedido (`_loyalty_order`), no solo nombrarlo.
-        self._loyalty_order(order_id)._loyalty_recompute()
+        order = self._loyalty_order(order_id)
+        # Revisión independiente: el cajero puede escribir los pedidos tomados
+        # de todo su local; el motor corre solo para la caja que lo tomó (la
+        # que cobra), no para otra que abre el cobro mientras esta cobra.
+        if self.env.su or order.session_id.open_user_id == self.env.user:
+            order._loyalty_recompute()
         return super().get_payment_screen_data(order_id)
 
     @api.model
@@ -204,6 +209,9 @@ class PosBackendApp(models.AbstractModel):
         # algo sobre las líneas.
         if not self.env.su:
             self.env.user._pos_backend_check_role("cashier")
+            # Revisión independiente: leer el pedido antes de correr el motor
+            # en sudo (sus errores dirían algo de un pedido ajeno).
+            self.env["pos_backend.order"].browse(order_id).check_access("read")
         origen = self.env["pos_backend.order"].browse(order_id).sudo()
         origen._loyalty_check_return_specs(line_specs)
         extra = origen._loyalty_return_extra_vals(line_specs) if origen.exists() else []

@@ -43,6 +43,15 @@ class TestSeguridadCobro(LoyaltyBase):
                             (cls.vendedor, f_vendedor)):
             user.pos_backend_active_employee_id = ficha
             user.pos_backend_active_local_id = cls.local
+        # Un cajero de OTRO local (revisión independiente, hallazgo 4).
+        cls.otro_local = cls.env["pos_backend.local"].create({"name": "Otro local 99c loy"})
+        cls.caja_otra = cls.env["pos_backend.box"].create(
+            {"name": "Caja otra 99c loy", "local_id": cls.otro_local.id})
+        cls.cajero_otro, f_otro = persona("cajero_otro_99c_loy", "pos_backend.group_pos_cashier", "cashier")
+        cls.caja_otra.responsible_employee_ids = [(4, f_otro.id)]
+        cls.otro_local.cashier_ids = [(4, f_otro.id)]
+        cls.cajero_otro.pos_backend_active_employee_id = f_otro
+        cls.cajero_otro.pos_backend_active_local_id = cls.otro_local
 
     def setUp(self):
         super().setUp()
@@ -71,7 +80,9 @@ class TestSeguridadCobro(LoyaltyBase):
             corridas.append(this.ids)
             return original(this, *args, **kwargs)
 
-        with patch.object(Order, "_loyalty_recompute", espia):
+        with patch.object(Order, "_loyalty_recompute", espia), \
+                patch.object(Order, "_loyalty_check_return_specs",
+                             lambda this, *a, **k: corridas.append(("specs", this.ids))):
             yield corridas
 
     def test_el_cajero_que_lo_tomo_cobra_con_la_promocion(self):
@@ -98,3 +109,34 @@ class TestSeguridadCobro(LoyaltyBase):
                     self.pedido.id, self.efectivo_b.id, 10.0)
         self.assertEqual(corridas, [], "el motor no corre antes de mirar la caja")
         self.assertFalse(self.pedido.sudo().payment_line_ids)
+
+    # -- Revisión independiente del bloque ---------------------------------
+    def test_h3_otra_caja_no_recalcula_al_abrir_el_cobro(self):
+        """Hallazgo 3: la caja B, que puede escribir los pedidos tomados del
+        local, abría el cobro del pedido que tomó la caja A y el motor le
+        reescribía los premios en sudo mientras A cobraba."""
+        with self._espiar_motor() as corridas:
+            try:
+                with self.env.cr.savepoint():
+                    self.env["pos_backend.app"].with_user(self.cajero2).get_payment_screen_data(
+                        self.pedido.id)
+            except UserError:
+                pass  # la pantalla de B no tiene nada que leer de la sesión de A
+        self.assertEqual(corridas, [], "el motor no corre para otra caja")
+
+    def test_h4_la_vista_previa_de_devolucion_no_corre_el_motor_sin_leer(self):
+        """Hallazgo 4: `preview_refund_split` corría el motor de devolución en
+        sudo sobre cualquier id antes de mirar si el usuario lee el pedido."""
+        app = self.env["pos_backend.app"].with_user(self.cajero)
+        total = self.pedido.sudo().amount_total
+        app.get_payment_screen_data(self.pedido.id)
+        app.add_payment_line(self.pedido.id, self.efectivo_a.id, self.pedido.sudo().amount_total)
+        app.finalize_order(self.pedido.id, change_payment_method_id=self.efectivo_a.id)
+        self.assertTrue(total)
+        linea = self.pedido.sudo().line_ids.filtered(lambda l: not l.loyalty_reward_id)[:1]
+        with self._espiar_motor() as corridas:
+            with self.assertRaises(AccessError), self.env.cr.savepoint():
+                self.env["pos_backend.app"].with_user(self.cajero_otro).preview_refund_split(
+                    self.pedido.id, [{"line_id": linea.id, "quantity": 1.0}])
+        self.assertEqual(corridas, [], "nada corre en sudo antes de poder leer")
+
