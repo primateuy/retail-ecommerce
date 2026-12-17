@@ -140,3 +140,41 @@ class TestSeguridadCobro(LoyaltyBase):
                     self.pedido.id, [{"line_id": linea.id, "quantity": 1.0}])
         self.assertEqual(corridas, [], "nada corre en sudo antes de poder leer")
 
+
+    # -- Las promociones del pedido: quién las cambia (086) -----------------
+    def _total_y_codigo(self):
+        self._con_codigo("Mitad 086", "MITAD086", 50)
+        self.env["pos_backend.app"].with_user(self.cajero).get_payment_screen_data(self.pedido.id)
+        return self.pedido.sudo().amount_total
+
+    def test_quien_solo_lee_no_cambia_las_promociones_por_el_modelo(self):
+        """Los métodos `loyalty_*` del pedido son públicos por RPC y escriben
+        en sudo: el vendedor, que LEE el pedido tomado pero no lo escribe, le
+        aplicaba un código de 50 % llamándolos directo."""
+        total = self._total_y_codigo()
+        pedido = self.pedido.with_user(self.vendedor)
+        for nombre, llamada in (("agregar", lambda: pedido.loyalty_add_code("MITAD086")),
+                                ("sacar", lambda: pedido.loyalty_remove_code("MITAD086"))):
+            with self.subTest(nombre), self.assertRaises(AccessError), self.env.cr.savepoint():
+                llamada()
+        self.assertEqual(self.pedido.sudo().amount_total, total)
+        self.assertFalse(self.pedido.sudo()._loyalty_get_codes())
+
+    def test_otra_caja_no_cambia_las_promociones_del_pedido_que_tomo_a(self):
+        """La caja B escribe los pedidos tomados del local (3a), pero las
+        promociones del pedido que cobra A no son suyas: «lo tomó otra caja»,
+        por la app y por el modelo."""
+        total = self._total_y_codigo()
+        app = self.env["pos_backend.app"].with_user(self.cajero2)
+        for nombre, llamada in (
+                ("app", lambda: app.loyalty_apply_code(self.pedido.id, "MITAD086")),
+                ("modelo", lambda: self.pedido.with_user(self.cajero2).loyalty_add_code("MITAD086"))):
+            with self.subTest(nombre), self.assertRaisesRegex(UserError, "otra caja"), \
+                    self.env.cr.savepoint():
+                llamada()
+        self.assertEqual(self.pedido.sudo().amount_total, total)
+        # Contraprueba: la caja que lo tomó sí.
+        resultado = self.env["pos_backend.app"].with_user(self.cajero).loyalty_apply_code(
+            self.pedido.id, "MITAD086")
+        self.assertFalse(resultado["error"])
+        self.assertLess(self.pedido.sudo().amount_total, total)

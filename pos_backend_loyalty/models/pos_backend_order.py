@@ -299,6 +299,13 @@ class PosBackendOrder(models.Model):
         self.ensure_one()
         if self.state not in ("borrador", "tomado"):
             raise UserError(_("El pedido ya no admite cambios en sus promociones."))
+        if not self.env.su:
+            # 086: los `loyalty_*` son públicos por RPC y escriben en sudo.
+            # Leer el pedido no alcanza: hay que poder escribirlo, y el que
+            # está tomado lo cambia solo la caja que lo tomó.
+            self.check_access("write")
+            if self.state == "tomado":
+                self.env["pos_backend.app"]._check_taken_here(self)
         self._check_lines_editable()
 
     def loyalty_add_code(self, code):

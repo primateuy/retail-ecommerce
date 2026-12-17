@@ -71,6 +71,10 @@ class PosBackendApp(models.AbstractModel):
         order = self.env["pos_backend.order"].browse(order_id)
         order.ensure_one()
         order.check_access("write")
+        # 086: las promociones del pedido que cobra otra caja no se tocan
+        # desde acá (la caja B escribe los tomados del local, regla 3a).
+        if order.state == "tomado":
+            self._check_taken_here(order)
         return order.sudo()
 
     @api.model
