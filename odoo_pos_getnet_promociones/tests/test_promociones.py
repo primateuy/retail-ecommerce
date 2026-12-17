@@ -9,7 +9,6 @@ BIN 421301); lo que la lectura previa devuelve está CONSTRUIDO a partir del
 manual, porque sin WSDL no hay captura (ver getnet_supuestos_lectura.py).
 """
 
-import uuid
 from unittest.mock import patch
 
 from psycopg2 import IntegrityError
@@ -168,12 +167,21 @@ class TestPromocionesGetnet(TransactionCase):
         self.llamadas = []
 
     # ------------------------------------------------------------------
-    def _pedido(self, lineas=((1000.0, None),)):
+    def _pedido(self, lineas=((1000.0, None),), cobra=None):
         sesion = self.env['pos_backend.session'].sudo().search(
             [('box_id', '=', self.box.id), ('state', '=', 'open')], limit=1)
         if not sesion:
-            sesion = self.env['pos_backend.session'].sudo().create({
-                'box_id': self.box.id, 'name': 'SES-PROMO-%s' % uuid.uuid4().hex[:6]})
+            # Decisión 99 de pos_backend: se cobra desde la caja que tomó el
+            # pedido. La abre con `_open` quien cobra (el manager, salvo que
+            # el test diga otra cosa), con su ficha de responsable de la caja.
+            cobra = cobra or self.manager
+            ficha = self.env['hr.employee'].create({
+                'name': 'Ficha %s' % cobra.name, 'user_id': cobra.id,
+                'pos_backend_role': 'manager' if cobra == self.manager else 'cashier'})
+            self.box.responsible_employee_ids = [(4, ficha.id)]
+            self.local.cashier_ids = [(4, ficha.id)]
+            sesion = self.env['pos_backend.session'].with_user(cobra)._open(
+                self.box.id, [], employee_id=ficha.id)
         order = self.env['pos_backend.order'].with_user(self.manager).create({
             'partner_id': self.partner.id, 'local_id': self.local.id})
         for precio, impuesto in lineas:
@@ -205,7 +213,9 @@ class TestPromocionesGetnet(TransactionCase):
 
     def _leer(self, order, tarjeta, app=None, monto=None):
         """Modo B: preparar, un sondeo esperando y otro con la tarjeta."""
-        app = app or self.app
+        # `app` es el modelo (un recordset vacío, falso): `or` lo descartaba
+        # y todo corría como el manager.
+        app = app if app is not None else self.app
         guion = {supuestos.METODO_POSTEAR: [LECTURA_OK],
                  supuestos.METODO_CONSULTAR: [LECTURA_ESPERANDO, _leida(tarjeta)]}
         with self._soap(guion):
@@ -217,7 +227,9 @@ class TestPromocionesGetnet(TransactionCase):
             return app.poll_terminal_payment_preparation(order.id, self.metodo.id, r['token'])
 
     def _cobrar(self, order, tarjeta, monto, app=None, ticket='7001'):
-        app = app or self.app
+        # `app` es el modelo (un recordset vacío, falso): `or` lo descartaba
+        # y todo corría como el manager.
+        app = app if app is not None else self.app
         guion = {'PostearTransaccion': [POSTEO_OK],
                  'ConsultarTransaccion': [_aprobada(tarjeta, ticket)]}
         with self._soap(guion), self._reloj():
@@ -225,7 +237,8 @@ class TestPromocionesGetnet(TransactionCase):
         return order.payment_line_ids.sorted('id')[-1]
 
     def _avisos(self, order, app=None):
-        return (app or self.app).get_payment_screen_data(order.id)['order']['terminal_notices']
+        return (app if app is not None else self.app).get_payment_screen_data(
+            order.id)['order']['terminal_notices']
 
     def _eventos(self, order):
         return order.sudo().getnet_promocion_evento_ids.mapped('evento')
@@ -280,7 +293,7 @@ class TestPromocionesGetnet(TransactionCase):
     def test_b_completo_lee_aplica_restringe_y_verifica(self):
         """El camino feliz de B, con un cajero."""
         app = self.env['pos_backend.app'].with_user(self.cajero)
-        order = self._pedido()
+        order = self._pedido(cobra=self.cajero)
         self.env.flush_all()
         self.env.invalidate_all()
         r = self._leer(order, VISA_ITAU, app=app)
