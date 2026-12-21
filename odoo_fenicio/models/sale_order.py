@@ -16,6 +16,12 @@ class SaleOrder(models.Model):
     _inherit = "sale.order"
 
     id_order_fenicio = fields.Char('ID Orden')
+    numero_orden_fenicio = fields.Char(
+        string='Número de orden Fenicio',
+        copy=False,
+        help='Número de orden que informa Fenicio (numeroOrden). El «ID Orden» es el '
+             'identificador interno de Fenicio (idOrden).',
+    )
     motivo_cancelacion = fields.Char('Motivo Cancelación')
     origen = fields.Char('Origen')
     fecha_abandono = fields.Datetime('Fecha Abandono')
@@ -71,6 +77,19 @@ class SaleOrder(models.Model):
         return datetime_object.astimezone(pytz.timezone('America/Montevideo'))
 
     @api.model
+    def _get_numero_orden_fenicio(self, json_data):
+        """Devuelve el número de orden de Fenicio como texto, o False si no vino.
+
+        Args:
+            json_data (dict): orden recibida; `numeroOrden` llega como entero.
+
+        Returns:
+            str | bool: número de orden, o False si falta o viene nulo.
+        """
+        numero = json_data.get('numeroOrden')
+        return str(numero) if numero else False
+
+    @api.model
     def update_fenicio(self, json_data):
 
         json_fecha_abandono = json_data['fechaAbandono']
@@ -93,6 +112,10 @@ class SaleOrder(models.Model):
             'fecha_recuperada': fecha_recuperada,
             'fecha_cancelada': self.convert_datetime(fecha_cancelada),
         }
+        # Completa las órdenes creadas antes de guardar el número; si no vino, no lo borra.
+        numero_orden = self._get_numero_orden_fenicio(json_data)
+        if numero_orden:
+            vals['numero_orden_fenicio'] = numero_orden
 
         self.write(vals)
 
@@ -405,6 +428,10 @@ class SaleOrder(models.Model):
                         ('code', 'in', coupon_codes),
                     ]).ids)],
             }
+            # Sólo si vino: un reenvío sin número no borra el que ya estaba.
+            numero_orden = self._get_numero_orden_fenicio(json_data)
+            if numero_orden:
+                vals['numero_orden_fenicio'] = numero_orden
             if sale_order_type_id and sale_order_type_id.warehouse_id:
                 vals['warehouse_id'] = sale_order_type_id.warehouse_id.id
 
@@ -535,6 +562,11 @@ class StockPicking(models.Model):
     tipo = fields.Char('Tipo de entrega')
     estado = fields.Char('Estado entrega')
     local = fields.Char('Local')
+    # Sin store: salen de la venta, así valen también para los traslados ya existentes.
+    id_order_fenicio = fields.Char(
+        string='ID Orden Fenicio', related='sale_id.id_order_fenicio')
+    numero_orden_fenicio = fields.Char(
+        string='Número de orden Fenicio', related='sale_id.numero_orden_fenicio')
 
     @api.model
     def convert_datetime(self, datetime_object, str=True):

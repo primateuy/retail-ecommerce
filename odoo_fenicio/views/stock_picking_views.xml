@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Ticket 3808: el pedido de Fenicio a la vista en el traslado -->
+    <record id="view_picking_form_fenicio" model="ir.ui.view">
+        <field name="name">stock.picking.form.fenicio</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.view_picking_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='origin']" position="after">
+                <field name="numero_orden_fenicio" invisible="not numero_orden_fenicio"/>
+                <field name="id_order_fenicio" invisible="not id_order_fenicio"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_picking_tree_fenicio" model="ir.ui.view">
+        <field name="name">stock.picking.tree.fenicio</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.vpicktree"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='origin']" position="after">
+                <field name="numero_orden_fenicio" optional="show"/>
+                <field name="id_order_fenicio" optional="hide"/>
+            </xpath>
+        </field>
+    </record>
+
+    <record id="view_picking_search_fenicio" model="ir.ui.view">
+        <field name="name">stock.picking.search.fenicio</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.view_picking_internal_search"/>
+        <field name="arch" type="xml">
+            <xpath expr="//field[@name='origin']" position="after">
+                <field name="numero_orden_fenicio" string="Orden Fenicio" filter_domain="['|', ('numero_orden_fenicio', 'ilike', self), ('id_order_fenicio', 'ilike', self)]"/>
+            </xpath>
+        </field>
+    </record>
+</odoo>

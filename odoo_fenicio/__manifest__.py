@@ -4,7 +4,7 @@
     'summary': """INTEGRACION FENICIO""",
     'description': """INTEGRACION FENICIO""",
     'category': 'Localization',
-    'version': '17.0.0.0.7',
+    'version': '17.0.0.0.8',
     'depends': ['base', 'sale', 'sale_management', 'account', 'stock', 'delivery', 'product_brand', 'payment', 'website_sale', 'website_sale_stock', 'contacts', 'l10n_uy_einvoice_base', 'partner_contact_gender', 'loyalty', 'sale_loyalty', 'sale_order_type'],
     'data': [
         'security/ir.model.access.csv',
@@ -14,6 +14,7 @@
         'views/account_payment_term_views.xml',
         'views/account_payment_views.xml',
         'views/sale_views.xml',
+        'views/stock_picking_views.xml',
         'views/guia_talles_view.xml',
         'views/stock_location.xml',
         'views/product_brand_view.xml',
