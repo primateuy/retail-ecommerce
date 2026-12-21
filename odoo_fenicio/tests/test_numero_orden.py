@@ -3,6 +3,7 @@
 from lxml import etree
 
 from odoo.tests.common import TransactionCase, tagged
+from odoo.tools.safe_eval import safe_eval
 
 
 @tagged('post_install', '-at_install')
@@ -139,11 +140,45 @@ class TestNumeroOrden(TransactionCase):
         self.assertFalse(picking.numero_orden_fenicio)
         self.assertFalse(picking.id_order_fenicio)
 
-    def test_vistas(self):
+    def _arch(self, xmlid, tipo):
         Picking = self.env['stock.picking']
+        return etree.fromstring(Picking.get_view(self.env.ref(xmlid).id, tipo)['arch'])
+
+    def test_vistas(self):
         for xmlid, tipo in (('stock.view_picking_form', 'form'), ('stock.vpicktree', 'tree'),
                             ('stock.view_picking_internal_search', 'search')):
-            arch = etree.fromstring(Picking.get_view(self.env.ref(xmlid).id, tipo)['arch'])
+            arch = self._arch(xmlid, tipo)
             self.assertTrue(arch.xpath("//field[@name='numero_orden_fenicio']"), xmlid)
             if tipo != 'search':
                 self.assertTrue(arch.xpath("//field[@name='id_order_fenicio']"), xmlid)
+        # En la lista, las columnas dependen de la marca que pone el tipo de operación.
+        lista = self._arch('stock.vpicktree', 'tree')
+        for campo in ('numero_orden_fenicio', 'id_order_fenicio'):
+            columna = lista.xpath(f"//field[@name='{campo}']")[0]
+            self.assertEqual(columna.get('column_invisible'),
+                             "not context.get('fenicio_numero_visible')", campo)
+        self.assertEqual(lista.xpath("//field[@name='numero_orden_fenicio']")[0].get('optional'), 'show')
+
+    def test_columna_solo_en_tipos_con_pedidos_web(self):
+        orden = self._orden(tipo='ENVIO')
+        orden.action_confirm()
+        tipo_web = orden.picking_ids[:1].picking_type_id
+        otro = self.env['stock.picking.type'].search(
+            [('id', 'not in', orden.picking_ids.picking_type_id.ids),
+             ('code', '=', 'incoming')], limit=1)
+        otro = otro.copy({'name': 'Sin pedidos web 3808'})
+        for metodo in ('get_action_picking_tree_ready', 'get_stock_picking_action_picking_type'):
+            self.assertTrue(getattr(tipo_web, metodo)()['context'].get('fenicio_numero_visible'), metodo)
+            self.assertFalse(getattr(otro, metodo)()['context'].get('fenicio_numero_visible'), metodo)
+
+    def test_busqueda_por_id(self):
+        """«Orden Fenicio» en la búsqueda encuentra por número y por ID (ventas viejas sin número)."""
+        orden = self._orden(tipo='ENVIO', numeroOrden=None)
+        orden.action_confirm()
+        campo = self._arch('stock.view_picking_internal_search', 'search').xpath(
+            "//field[@name='numero_orden_fenicio']")[0]
+        Picking = self.env['stock.picking']
+        for texto in ('ID-3808', 'id-3808'):
+            dominio = safe_eval(campo.get('filter_domain'), {'self': texto})
+            self.assertEqual(Picking.search(dominio), orden.picking_ids, texto)
+        self.assertFalse(Picking.search(safe_eval(campo.get('filter_domain'), {'self': 'NO-EXISTE-3808'})))

@@ -19,8 +19,12 @@
         <field name="inherit_id" ref="stock.vpicktree"/>
         <field name="arch" type="xml">
             <xpath expr="//field[@name='origin']" position="after">
-                <field name="numero_orden_fenicio" optional="show"/>
-                <field name="id_order_fenicio" optional="hide"/>
+                <!-- Sólo en los tipos de operación con pedidos web (Preparo de Pedidos WEB): en el
+                     resto saldría vacía. La marca la pone stock.picking.type._get_action. -->
+                <field name="numero_orden_fenicio" optional="show"
+                       column_invisible="not context.get('fenicio_numero_visible')"/>
+                <field name="id_order_fenicio" optional="hide"
+                       column_invisible="not context.get('fenicio_numero_visible')"/>
             </xpath>
         </field>
     </record>
