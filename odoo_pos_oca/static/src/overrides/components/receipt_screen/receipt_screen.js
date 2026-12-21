@@ -5,6 +5,9 @@ import { ReceiptScreen } from "@point_of_sale/app/screens/receipt_screen/receipt
 import { useService } from "@web/core/utils/hooks";
 import { onMounted, onWillUnmount } from "@odoo/owl";
 
+/** Tope del bloqueo de impresión: pasado este tiempo se libera aunque no haya terminado. */
+const BLOQUEO_IMPRESION_MS = 30000;
+
 /**
  * Extensión de ReceiptScreen: ticket de cambio y fila de acciones (Rutina, T-Cambio,
  * Voucher, Cupon PC). La impresión QZ detallada la aporta pos_forum_qz_print.
@@ -81,7 +84,7 @@ patch(ReceiptScreen.prototype, {
             b.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                handler();
+                this._conBloqueoDeImpresion(handler, row);
             };
             return b;
         };
@@ -120,6 +123,51 @@ patch(ReceiptScreen.prototype, {
             }
         } else {
             actionsArea.appendChild(newButtonContainer);
+        }
+    },
+
+    /**
+     * Corre una impresión de la fila de botones de a una por caja.
+     *
+     * 🔴 Sin esto, varios clics seguidos lanzaban varias impresiones en paralelo: el
+     * 19-12-2026 una caja disparó 33 PDFs a la vez, ocuparon los 9 workers del
+     * servidor (cada wkhtmltopdf le pide sus estilos al mismo Odoo) y se cayeron
+     * todas las tiendas 10 minutos. Lo mismo el 27-11.
+     *
+     * El bloqueo vive en `this.pos` y no en el componente, para que sobreviva a que
+     * la pantalla se vuelva a montar. Se libera al terminar la impresión o a los
+     * BLOQUEO_IMPRESION_MS, lo que pase primero: si QZ o el servidor se cuelgan, la
+     * caja puede volver a pedir la impresión sin recargar el PDV.
+     */
+    async _conBloqueoDeImpresion(handler, row) {
+        const ahora = Date.now();
+        const desde = this.pos._forumImpresionDesde;
+        if (desde && ahora - desde < BLOQUEO_IMPRESION_MS) {
+            this.env.services.notification.add(
+                "Hay una impresión en curso. Esperá a que termine.",
+                { type: "info" }
+            );
+            return;
+        }
+        this.pos._forumImpresionDesde = ahora;
+        const botones = row ? [...row.querySelectorAll("button")] : [];
+        botones.forEach((b) => (b.disabled = true));
+        const liberar = () => {
+            // Sólo libera su propio bloqueo: si ya venció y otra impresión tomó
+            // uno nuevo, no se lo pisa.
+            if (this.pos._forumImpresionDesde === ahora) {
+                this.pos._forumImpresionDesde = null;
+            }
+            if (!this.pos._forumImpresionDesde) {
+                botones.forEach((b) => (b.disabled = false));
+            }
+        };
+        const vencimiento = setTimeout(liberar, BLOQUEO_IMPRESION_MS);
+        try {
+            await handler();
+        } finally {
+            clearTimeout(vencimiento);
+            liberar();
         }
     },
 
