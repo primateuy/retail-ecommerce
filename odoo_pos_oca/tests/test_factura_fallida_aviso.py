@@ -148,3 +148,52 @@ class TestFacturaFallidaAviso(TransactionCase):
                           factura_que_falla), self.assertRaises(UserError):
             orden._generate_pos_order_invoice()
         self.assertFalse(orden.oca_factura_pendiente)
+
+    # Factura pedida por una persona: acá el error se tiene que ver.
+
+    def _con_factura_que_falla(self, orden):
+        def factura_que_falla(registro):
+            raise UserError('Una e-Factura necesita un receptor')
+
+        return patch.object(self._siguiente_en_la_cadena(orden), '_generate_pos_order_invoice',
+                            factura_que_falla)
+
+    def test_boton_muestra_el_error(self):
+        orden = self._orden()
+        with self._con_factura_que_falla(orden), self.assertRaises(UserError) as error:
+            orden.action_pos_order_invoice()
+        self.assertIn('Una e-Factura necesita un receptor', str(error.exception))
+
+    def test_boton_en_orden_marcada_muestra_el_error_y_sigue_marcada(self):
+        orden = self._orden()
+        self._facturar_con_error(orden)
+        with self._con_factura_que_falla(orden), self.assertRaises(UserError) as error:
+            orden.action_pos_order_invoice()
+        self.assertIn('Una e-Factura necesita un receptor', str(error.exception))
+        self.assertTrue(orden.oca_factura_pendiente)
+        self.assertFalse(orden.to_invoice)
+
+    def test_boton_factura_y_apaga_la_marca(self):
+        orden = self._orden()
+        self._facturar_con_error(orden)
+        factura = self.env['account.move'].create({'move_type': 'entry'})
+
+        def factura_bien(registro):
+            registro.account_move = factura
+            return {'res_id': factura.id}
+
+        with patch.object(self._siguiente_en_la_cadena(orden), '_generate_pos_order_invoice',
+                          factura_bien):
+            resultado = orden.action_pos_order_invoice()
+        self.assertEqual(resultado['res_id'], factura.id)
+        self.assertFalse(orden.oca_factura_pendiente)
+
+    def test_el_cobro_completo_no_se_corta(self):
+        """El guardado del core al cobrar: la venta queda pagada y marcada, sin error."""
+        orden = self._orden()
+        with self._con_factura_que_falla(orden), \
+                self.assertLogs('odoo.addons.odoo_pos_oca.models.pos_order', level='ERROR'):
+            orden._process_saved_order(False)
+        self.assertEqual(orden.state, 'paid')
+        self.assertTrue(orden.oca_factura_pendiente)
+        self.assertFalse(orden.to_invoice)

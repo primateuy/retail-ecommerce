@@ -482,6 +482,19 @@ class PosOrder(models.Model):
         pos_order._associate_oca_transactions()
         return result
 
+    def action_pos_order_invoice(self):
+        """
+        Una persona pidió la factura («Factura», «Facturar» o el botón del PDV).
+
+        El cobro ya está guardado, así que no hay nada que proteger: si la factura falla,
+        el motivo se tiene que ver en pantalla (ticket 3738). Al cobrar en caja el core no
+        pasa por acá: ``_process_saved_order`` llama directo a
+        ``_generate_pos_order_invoice``. Un módulo que llame a esta acción durante el cobro
+        perdería esa protección (lo hace ``laundry_management_pos``).
+        """
+        return super(
+            PosOrder, self.with_context(oca_factura_manual=True)).action_pos_order_invoice()
+
     def _generate_pos_order_invoice(self):
         """
         Si el pago ya fue capturado por el pinpad OCA (``payment.transaction`` en
@@ -493,8 +506,12 @@ class PosOrder(models.Model):
         con ``to_invoice=False`` y el problema se resuelve a posteriori desde el
         backoffice. Reventar aquí hace que Odoo revierta la orden a draft y el
         POS pierda sync con la pinpad.
+
+        Si la factura la pidió una persona (``action_pos_order_invoice``) no se atrapa nada.
         """
         self.ensure_one()
+        if self.env.context.get('oca_factura_manual'):
+            return super()._generate_pos_order_invoice()
         has_oca_tx = bool(self.env['payment.transaction'].sudo().search_count([
             ('pos_order_id', '=', self.id),
             ('provider_id.code', '=', 'oca'),
