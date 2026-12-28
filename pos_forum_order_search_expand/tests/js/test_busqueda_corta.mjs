@@ -74,8 +74,9 @@ function pantalla(fieldName, searchTerm) {
     return {ts, llamadas, avisos};
 }
 
+// Sin "%" en recibo y cliente (ilike ya los agrega); el nº de orden sí los lleva.
 const todo = (t) => ["|", "|", ["tracking_number", "ilike", `%${t}%`],
-    ["pos_reference", "ilike", `%${t}%`], ["partner_id.complete_name", "ilike", `%${t}%`]];
+    ["pos_reference", "ilike", t], ["partner_id.complete_name", "ilike", t]];
 
 for (const [campo, termino] of [
     ["ALL", "."], ["ALL", "   "], ["ALL", "%%%"], ["ALL", "12"], ["ALL", "Li"], ["ALL", "Ñu"],
@@ -98,14 +99,14 @@ for (const [campo, termino, dominio] of [
     ["ALL", "Ana", todo("Ana")],
     ["ALL", "Ñuñ", todo("Ñuñ")],
     ["ALL", "001-0004", todo("001-0004")],
-    ["ALL", "00697'001'0001", [["pos_reference", "ilike", "%00697-001-0001%"]]],
+    ["ALL", "00697'001'0001", [["pos_reference", "ilike", "00697-001-0001"]]],
     ["PARTNER", "Ana", [["partner_id.complete_name", "ilike", "%Ana%"]]],
     ["TRACKING_NUMBER", "7", [["tracking_number", "ilike", "%7%"]]],
     ["DATE", "2/10", [["date_order", "ilike", "%2026-10-02%"]]],
     ["ALL", "", []],
     [undefined, undefined, []],
 ]) {
-    test(`consulta igual que antes: «${termino}» en ${campo}`, async () => {
+    test(`consulta: «${termino}» en ${campo}`, async () => {
         const {ts, llamadas, avisos} = pantalla(campo, termino);
         await ts._fetchSyncedOrders();
         assert.deepEqual(avisos, []);
@@ -115,6 +116,34 @@ for (const [campo, termino, dominio] of [
         assert.equal(ts._state.syncedOrders.totalCount, 1);
     });
 }
+
+// Con los "%" repetidos, 3 letras podían caer en el plan lento de PostgreSQL.
+test("«Todo» no repite los comodines en recibo ni en cliente", () => {
+    for (const termino of ["ana", "012", "%012%", "a_b_c"]) {
+        const dominio = pantalla("ALL", termino).ts._computeSyncedOrdersDomain();
+        const valores = Object.fromEntries(dominio.slice(2).map(([campo, , valor]) => [campo, valor]));
+        assert.equal(valores.pos_reference, termino);
+        assert.equal(valores["partner_id.complete_name"], termino);
+    }
+});
+
+test("el código escaneado no repite los comodines", () => {
+    for (const codigo of ["00697'001'0001", "006970010001", "Orden 00697-001-0001"]) {
+        assert.deepEqual(pantalla("PARTNER", codigo).ts._computeSyncedOrdersDomain(),
+            [["pos_reference", "ilike", "00697-001-0001"]]);
+    }
+});
+
+// _search_tracking_number saca un "%" de cada punta: tiene que sacar los de la
+// caja y no los que tecleó el cajero.
+test("«Todo» conserva los comodines en el nº de orden", () => {
+    for (const termino of ["012", "%012%"]) {
+        const [, , hoja] = pantalla("ALL", termino).ts._computeSyncedOrdersDomain();
+        assert.equal(hoja[0], "tracking_number");
+        assert.equal(hoja[2].replace(/^%(.*)%$/, "$1"), termino);
+        assert.equal(hoja[2], `%${termino}%`);
+    }
+});
 
 test("Enter con un término corto no consulta y vuelve a la primera página", async () => {
     const {ts, llamadas, avisos} = pantalla("ALL", "012");

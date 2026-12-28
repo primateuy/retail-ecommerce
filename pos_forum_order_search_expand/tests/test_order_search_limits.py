@@ -16,9 +16,18 @@ EMPTY = {'ordersInfo': [], 'totalCount': 0}
 def all_fields_domain(term):
     """Dominio que arma la caja para el campo "Todo"."""
     return ['|', '|',
-            ['tracking_number', 'ilike', term],
+            ['tracking_number', 'ilike', '%%%s%%' % term],
             ['pos_reference', 'ilike', term],
             ['partner_id.complete_name', 'ilike', term]]
+
+
+def old_all_fields_domain(term):
+    """El mismo dominio en una caja sin recargar: comodines en los tres campos."""
+    value = '%%%s%%' % term
+    return ['|', '|',
+            ['tracking_number', 'ilike', value],
+            ['pos_reference', 'ilike', value],
+            ['partner_id.complete_name', 'ilike', value]]
 
 
 @tagged('post_install', '-at_install')
@@ -52,7 +61,7 @@ class TestOrderSearchLimits(TransactionCase):
             calls.append(args)
             return {'ordersInfo': [(7, 'fecha')], 'totalCount': 1}
 
-        domains = [all_fields_domain('%%%s%%' % term)
+        domains = [build(term) for build in (all_fields_domain, old_all_fields_domain)
                    for term in ('.', '   ', '%%%', '12', 'Li', 'Ñu', 'S.A.', '')]
         domains += [
             [['pos_reference', 'ilike', '%.%']],
@@ -74,12 +83,13 @@ class TestOrderSearchLimits(TransactionCase):
             calls.append((orders.env.su, args))
             return expected
 
-        domains = [all_fields_domain('%%%s%%' % term)
-                   for term in ('012', 'Ana', 'Ñuñ', '001-0004', '4.184.123-4')]
+        domains = [build(term) for build in (all_fields_domain, old_all_fields_domain)
+                   for term in ('012', 'Ana', 'Ñuñ', '001-0004', '4.184.123-4', '%012%')]
         domains += [
             [],
             [['tracking_number', 'ilike', '%7%']],
             [['date_order', 'ilike', '%2026-10-02%']],
+            [['pos_reference', 'ilike', '00697-001-0001']],
             [['pos_reference', 'ilike', '%00697-001-0001%']],
         ]
         for domain in domains:
@@ -92,7 +102,7 @@ class TestOrderSearchLimits(TransactionCase):
     def test_03_mismo_resultado_que_el_core(self):
         config = self.env['pos.config'].search([], limit=1)
         orders = self.env['pos.order']
-        for domain in ([], all_fields_domain('%012%'), [['tracking_number', 'ilike', '%1%']]):
+        for domain in ([], all_fields_domain('012'), [['tracking_number', 'ilike', '%1%']]):
             with self.subTest(domain=domain):
                 args = (config.id, domain, 80, 0)
                 self.assertEqual(
