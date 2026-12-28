@@ -70,3 +70,10 @@ msgstr "El pedido no está disponible para reimprimir."
 #, python-format
 msgid "Ticket de cambio"
 msgstr "Ticket de cambio"
+
+#. module: pos_forum_order_search_expand
+#. odoo-javascript
+#: code:addons/pos_forum_order_search_expand/static/src/overrides/ticket_screen.js:0
+#, python-format
+msgid "Type at least 3 letters or numbers to search."
+msgstr "Escriba al menos 3 letras o números para buscar."

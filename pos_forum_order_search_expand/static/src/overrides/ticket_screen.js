@@ -8,7 +8,10 @@ import {
     formatOrderReferenceSearch,
     parseOrderReference,
 } from "@pos_forum_order_search_expand/utils/order_reference";
-import { ALL_SEARCH_FIELD } from "@pos_forum_order_search_expand/utils/search_fields";
+import {
+    ALL_SEARCH_FIELD,
+    isSearchTermTooShort,
+} from "@pos_forum_order_search_expand/utils/search_fields";
 
 // Campos de pos.order que cubre la búsqueda "Todo". La fecha queda afuera
 // porque su formatSearch parsea el término y un texto libre no es una fecha.
@@ -81,5 +84,25 @@ patch(TicketScreen.prototype, {
         }
         const leaves = ALL_SEARCH_MODEL_FIELDS.map((field) => [field, "ilike", `%${term}%`]);
         return [...Array(leaves.length - 1).fill("|"), ...leaves];
+    },
+
+    /**
+     * No consulta si el término es demasiado corto: avisa y vacía la lista.
+     *
+     * Es el único punto por el que se consulta: Enter, filtro "Pagado", cambio
+     * de página y botón Reembolso.
+     */
+    async _fetchSyncedOrders() {
+        const { fieldName, searchTerm } = this._state.ui.searchDetails;
+        if (isSearchTermTooShort(fieldName, searchTerm)) {
+            this._state.syncedOrders.toShow = [];
+            this._state.syncedOrders.totalCount = 0;
+            this.env.services.pos_notification.add(
+                _t("Type at least 3 letters or numbers to search."),
+                3000
+            );
+            return;
+        }
+        return await super._fetchSyncedOrders(...arguments);
     },
 });

@@ -1,5 +1,19 @@
 # -*- coding: utf-8 -*-
-from odoo import api, models
+import logging
+import re
+
+from psycopg2.errors import QueryCanceled
+
+from odoo import _, api, models
+from odoo.exceptions import UserError
+
+_logger = logging.getLogger(__name__)
+
+# Máximo por consulta de la búsqueda de órdenes, en milisegundos (ticket 3836).
+SEARCH_TIMEOUT_MS = 15000
+
+# Campos en los que alcanza con un dígito; en el resto, 3 letras o números.
+NUMERIC_SEARCH_FIELDS = ('tracking_number', 'date_order')
 
 
 class PosOrder(models.Model):
@@ -27,11 +41,54 @@ class PosOrder(models.Model):
         pueden no estar cargados en la sesión actual (la búsqueda del super
         ya filtra por mismo config_id y misma currency, así que el riesgo
         es acotado).
+
+        Límites (ticket 3836): un término demasiado corto no se busca, y cada
+        consulta tiene un máximo de SEARCH_TIMEOUT_MS. Lo aplica PostgreSQL, así
+        que corta aunque Odoo ya haya matado al worker que la pidió.
         """
-        # sudo() bypassa la rule multi-company de core; el resto de los
-        # filtros (config_id, currency, dominio del frontend) viaja por el super.
-        return super(PosOrder, self.sudo()).search_paid_order_ids(
-            config_id, domain, limit, offset)
+        if self._forum_search_term_too_short(domain):
+            _logger.info(
+                "Búsqueda de órdenes del PDV descartada por corta (caja %s).", config_id)
+            return {'ordersInfo': [], 'totalCount': 0}
+
+        cr = self.env.cr
+        # pg_settings lo da en milisegundos; 0 es sin límite.
+        cr.execute("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+        previous = cr.fetchone()[0]
+        timeout = min(previous or SEARCH_TIMEOUT_MS, SEARCH_TIMEOUT_MS)
+        try:
+            # Si algo falla, volver al savepoint también repone el límite anterior.
+            with cr.savepoint():
+                cr.execute("SET LOCAL statement_timeout = %s", [timeout])
+                # sudo() bypassa la rule multi-company de core; el resto de los
+                # filtros (config_id, currency, dominio del frontend) viaja por el super.
+                result = super(PosOrder, self.sudo()).search_paid_order_ids(
+                    config_id, domain, limit, offset)
+                cr.execute("SET LOCAL statement_timeout = %s", [previous])
+        except QueryCanceled as error:
+            raise UserError(_(
+                "La búsqueda tardó demasiado. Escriba más datos: número de recibo, "
+                "fecha o nombre completo del cliente."
+            )) from error
+        return result
+
+    @api.model
+    def _forum_search_term_too_short(self, domain):
+        """Indica si el dominio trae un texto demasiado corto para buscar.
+
+        Repite la regla de isSearchTermTooShort (search_fields.js) para las cajas
+        que siguen con el JS anterior. En "Todo" el mismo término viaja también en
+        tracking_number: ahí manda el mínimo de los campos de texto.
+        """
+        numeric_terms, text_terms = [], []
+        for leaf in domain or []:
+            if (isinstance(leaf, (list, tuple)) and len(leaf) == 3
+                    and 'like' in str(leaf[1]) and isinstance(leaf[2], str)):
+                terms = numeric_terms if leaf[0] in NUMERIC_SEARCH_FIELDS else text_terms
+                terms.append(leaf[2])
+        if text_terms:
+            return any(sum(char.isalnum() for char in term) < 3 for term in text_terms)
+        return any(not re.search('[0-9]', term) for term in numeric_terms)
 
     def export_for_ui(self):
         """
