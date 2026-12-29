@@ -156,8 +156,8 @@ class PosBackendOrder(models.Model):
             grupos[clave] = grupos.get(clave, 0.0) + neto
         moneda = self.currency_id or self.company_id.currency_id
         vals = []
-        for clave, base in grupos.items():
-            importe = moneda.round(base * promocion.porcentaje / 100)
+        importes = self._getnet_importes_promocion(grupos, promocion.porcentaje, moneda)
+        for clave, importe in importes.items():
             if not importe:
                 continue
             vals.append({
@@ -172,6 +172,44 @@ class PosBackendOrder(models.Model):
             })
         Line.create(vals)
         self.invalidate_recordset(['amount_total', 'amount_pending'])
+
+    def _getnet_importes_promocion(self, grupos, porcentaje, moneda):
+        """Cuánto descuenta la promoción en cada grupo de impuestos.
+
+        Sin grupos negativos, el porcentaje de cada uno. En un cambio puede
+        quedar un grupo en contra (se devuelve más de lo que se lleva a esa
+        tasa): su porcentaje saldría con el signo al revés, o sea un cargo.
+        Ahí el descuento es el porcentaje del NETO, que es lo que paga la
+        tarjeta, repartido en proporción entre los grupos positivos, con el
+        centavo sobrante en el último. Con el neto en cero o a favor del
+        cliente la tarjeta no paga nada: no hay descuento.
+
+        Args:
+            grupos: {clave de impuestos: neto del grupo}.
+
+        Returns:
+            dict: {clave de impuestos: importe a descontar, nunca negativo}.
+        """
+        if all(moneda.compare_amounts(base, 0.0) >= 0 for base in grupos.values()):
+            return {clave: moneda.round(base * porcentaje / 100)
+                    for clave, base in grupos.items()}
+        total = moneda.round(sum(grupos.values()) * porcentaje / 100)
+        if moneda.compare_amounts(total, 0.0) <= 0:
+            return {}
+        positivos = {clave: base for clave, base in grupos.items()
+                     if moneda.compare_amounts(base, 0.0) > 0}
+        suma = sum(positivos.values())
+        ultima = list(positivos)[-1]
+        importes = {}
+        resta = total
+        for clave, base in positivos.items():
+            # Tope en lo que resta: varias partes redondeadas para arriba no
+            # pueden dejar a la última en negativo, que sería otro cargo.
+            importe = resta if clave == ultima else min(
+                moneda.round(total * base / suma), resta)
+            importes[clave] = importe
+            resta = moneda.round(resta - importe)
+        return importes
 
     def _getnet_lineas_base(self):
         """Las líneas sobre las que se calcula el porcentaje de la tarjeta.
