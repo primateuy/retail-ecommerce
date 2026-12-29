@@ -29,7 +29,7 @@ Lo que el manual no confirma de la lectura previa está en un solo archivo,
     "author": "PRIMATE",
     "website": "https://www.primate.com",
     "category": "Point of Sale",
-    "version": "19.0.1.0.0",
+    "version": "19.0.1.0.1",
     "depends": [
         "odoo_pos_getnet_pos_backend",
         "sale",

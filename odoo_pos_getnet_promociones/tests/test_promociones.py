@@ -643,6 +643,185 @@ class TestPromocionesGetnet(TransactionCase):
                          {self.iva22: -130.0, self.iva10: -20.0})
         self.assertAlmostEqual(order.amount_total, 1350.0)
 
+    # ==================================================================
+    # Cambio: tasas de signo distinto en el mismo ticket (4858)
+    # ==================================================================
+    def _iva(self, porcentaje, incluido=True):
+        return self.env['account.tax'].create({
+            'name': 'IVA %s promos %s' % (porcentaje, 'incluido' if incluido else 'aparte'),
+            'amount': porcentaje, 'company_id': self.company.id,
+            'price_include_override': 'tax_included' if incluido else 'tax_excluded'})
+
+    def _cambio(self, lleva, devuelve, cantidad=1.0):
+        """Un cambio de verdad: se vende `devuelve` en efectivo, se devuelve
+        entero y se le agrega `lleva`, con `cantidad` por línea. Los dos,
+        [(precio, impuesto)]."""
+        self.metodo.getnet_modo_promociones = 'manual'
+        venta = self._pedido(devuelve)
+        self.app.add_payment_line(venta.id, self.efectivo.id, venta.amount_total)
+        self.app.finalize_order(venta.id)
+        self.assertEqual(venta.state, 'finalizado')
+        cambio = venta.action_create_return(
+            [{'line_id': linea.id, 'quantity': 1} for linea in venta.line_ids],
+            session_id=venta.session_id.id)
+        self._agregar(cambio, lleva, cantidad)
+        self.assertTrue(cambio.is_exchange)
+        return cambio
+
+    def _agregar(self, order, lineas, cantidad=1.0):
+        for precio, impuesto in lineas:
+            self.env['pos_backend.order.line'].with_user(self.manager).create({
+                'order_id': order.id, 'product_id': self.producto_b.id,
+                'quantity': cantidad, 'price_unit': precio,
+                'tax_ids': [(6, 0, impuesto.ids)]})
+
+    def _promo_en(self, order, promo, esperado):
+        """Aplica `promo` y verifica cada línea, que ninguna sea un cargo y
+        que el descuento sea el que dice `esperado`, al centavo."""
+        antes = order.amount_total
+        self.app.apply_terminal_payment_option(
+            order.id, self.metodo.id, 'promo_%s' % promo.id)
+        self._check_promo(order, antes, esperado)
+
+    def _check_promo(self, order, antes, esperado):
+        moneda = order.currency_id or order.company_id.currency_id
+        lineas = order.line_ids.filtered('getnet_promocion_id')
+        self.assertEqual(
+            {l.tax_ids: round(l.price_unit * l.quantity, 2) for l in lineas}, esperado)
+        self.assertEqual(len(lineas), len(esperado))
+        self.assertFalse(lineas.filtered(lambda l: l.price_unit * l.quantity > 0),
+                         'la promoción no puede agregar un cargo')
+        self.assertEqual(
+            moneda.compare_amounts(order.amount_total, antes + sum(esperado.values())), 0)
+
+    def _check_porcentaje_del_neto(self, order, promo, neto):
+        moneda = order.currency_id or order.company_id.currency_id
+        lineas = order.line_ids.filtered('getnet_promocion_id')
+        self.assertEqual(
+            moneda.compare_amounts(-sum(lineas.mapped('price_unit')),
+                                   moneda.round(neto * promo.porcentaje / 100)), 0)
+
+    def test_cambio_dos_tasas_una_negativa_descuenta_del_neto(self):
+        """El ejemplo del plan: lleva 200 al 22 %, devuelve 100 al 10 %."""
+        cambio = self._cambio([(200.0, self.iva22)], [(100.0, self.iva10)])
+        self.assertAlmostEqual(cambio.amount_total, 100.0)
+        self._promo_en(cambio, self.promo_oca, {self.iva22: -20.0})
+        self._check_porcentaje_del_neto(cambio, self.promo_oca, 100.0)
+        self.assertAlmostEqual(cambio.amount_pending, 80.0)
+
+    def test_cambio_tres_tasas_una_negativa_reparte_en_proporcion(self):
+        iva5 = self._iva(5)
+        cambio = self._cambio([(300.0, self.iva22), (100.0, iva5)], [(100.0, self.iva10)])
+        self._promo_en(cambio, self.promo_oca, {self.iva22: -45.0, iva5: -15.0})
+        self._check_porcentaje_del_neto(cambio, self.promo_oca, 300.0)
+
+    def test_cambio_centavo_sobrante_en_la_ultima_tasa(self):
+        iva5, iva3 = self._iva(5), self._iva(3)
+        cambio = self._cambio([(100.0, self.iva22), (100.0, iva5), (100.0, iva3)],
+                              [(100.0, self.iva10)])
+        self._promo_en(cambio, self.promo_oca,
+                       {self.iva22: -13.33, iva5: -13.33, iva3: -13.34})
+        self._check_porcentaje_del_neto(cambio, self.promo_oca, 200.0)
+
+    def test_cambio_medio_centavo_del_neto_redondea_para_arriba(self):
+        """Lleva 62,73 y devuelve 60,60: el 50 % de 2,13 es 1,065, o sea 1,07.
+        La resta sin redondear da 2,1299999… y descontaba 1,06."""
+        self.promo_oca.porcentaje = 50
+        cambio = self._cambio([(62.73, self.iva22)], [(60.60, self.iva10)])
+        self._promo_en(cambio, self.promo_oca, {self.iva22: -1.07})
+
+    def test_cambio_por_peso_el_neto_es_el_total_del_pedido(self):
+        """Tres líneas de 1,25 a 0,33 son 0,41 cada una: 1,23, menos 0,23 que
+        devuelve, 1,00. Sumadas sin redondear darían 1,01 y el 50 %, 0,51."""
+        self.promo_oca.porcentaje = 50
+        cambio = self._cambio([(0.33, self.iva22)] * 3, [(0.23, self.iva10)], cantidad=1.25)
+        self.assertAlmostEqual(cambio.amount_total, 1.0)
+        self._promo_en(cambio, self.promo_oca, {self.iva22: -0.50})
+
+    def test_reparto_de_centavos_nunca_deja_un_cargo(self):
+        """0,02 entre cuatro tasas iguales: 0,005 cada una redondea para
+        arriba, y sin tope la última quedaría en −0,01."""
+        importes = self._repartir((25.0, 25.0, 25.0, 25.0, -99.9), 20)
+        self.assertEqual(importes, [0.01, 0.01, 0.0, 0.0])
+
+    def test_reparto_no_descuenta_mas_de_lo_que_vale_la_tasa(self):
+        """0,05 entre 0,02, 0,02, 0,02 y 0,01: con 0,01 a cada una de las
+        tres primeras, la última se llevaba 0,02 y vale 0,01."""
+        self.assertEqual(self._repartir((0.02, 0.02, 0.02, 0.01, -0.01), 90),
+                         [0.01, 0.01, 0.02, 0.01])
+
+    def _repartir(self, bases, porcentaje):
+        """El reparto solo, con una tasa incluida distinta por base."""
+        order = self._pedido()
+        moneda = order.currency_id or order.company_id.currency_id
+        grupos = {tuple(self._iva(n + 1).ids): base for n, base in enumerate(bases)}
+        return [round(importe, 2) for importe in order._getnet_importes_promocion(
+            grupos, sum(bases), porcentaje, moneda).values()]
+
+    def test_cambio_impuesto_no_incluido_con_uno_incluido(self):
+        """Lleva 200 más IVA 22 (244), devuelve 100 con IVA 10 incluido: a
+        pagar 144, el 20 % es 28,80 y se cobra 115,20."""
+        iva22_aparte = self._iva(22, incluido=False)
+        cambio = self._cambio([(200.0, iva22_aparte)], [(100.0, self.iva10)])
+        self.assertAlmostEqual(cambio.amount_total, 144.0)
+        self._promo_y_total(cambio, {iva22_aparte: -23.61}, 115.20)
+
+    def test_cambio_impuestos_no_incluidos(self):
+        iva22_aparte, iva10_aparte = self._iva(22, False), self._iva(10, False)
+        # Dos tasas: 244 − 110 = 134; el 20 % es 26,80 y queda 107,20.
+        cambio = self._cambio([(200.0, iva22_aparte)], [(100.0, iva10_aparte)])
+        self._promo_y_total(cambio, {iva22_aparte: -21.97}, 107.20)
+        # Una sola tasa: el 20 % de 100, como siempre. 122 − 24,40.
+        cambio = self._cambio([(200.0, iva22_aparte)], [(100.0, iva22_aparte)])
+        self._promo_y_total(cambio, {iva22_aparte: -20.0}, 97.60)
+
+    def test_cambio_impuesto_no_incluido_cero_y_a_favor(self):
+        """El signo lo dice lo que se paga, no la suma de los precios."""
+        iva22_aparte = self._iva(22, incluido=False)
+        # 122 − 122: cero, aunque los precios sumen −22.
+        cambio = self._cambio([(100.0, iva22_aparte)], [(122.0, self.iva10)])
+        self._promo_y_total(cambio, {}, 0.0)
+        # 100 − 122: a favor, aunque los precios sumen cero.
+        cambio = self._cambio([(100.0, self.iva10)], [(100.0, iva22_aparte)])
+        self._promo_y_total(cambio, {}, -22.0)
+        # 122 − 110: paga 12, aunque los precios sumen −10. 20 % = 2,40.
+        cambio = self._cambio([(100.0, iva22_aparte)], [(110.0, self.iva10)])
+        self._promo_y_total(cambio, {iva22_aparte: -1.97}, 9.60)
+
+    def _promo_y_total(self, order, esperado, total):
+        self.app.apply_terminal_payment_option(
+            order.id, self.metodo.id, 'promo_%s' % self.promo_oca.id)
+        lineas = order.line_ids.filtered('getnet_promocion_id')
+        self.assertEqual({l.tax_ids: round(l.price_unit, 2) for l in lineas}, esperado)
+        self.assertAlmostEqual(order.amount_total, total, places=2)
+
+    def test_cambio_una_sola_tasa_mixta_igual_que_siempre(self):
+        cambio = self._cambio([(200.0, self.iva22)], [(100.0, self.iva22)])
+        self._promo_en(cambio, self.promo_oca, {self.iva22: -20.0})
+        self._check_porcentaje_del_neto(cambio, self.promo_oca, 100.0)
+
+    def test_cambio_neto_cero_sin_promocion(self):
+        cambio = self._cambio([(100.0, self.iva22)], [(100.0, self.iva10)])
+        self._promo_en(cambio, self.promo_oca, {})
+        self.assertAlmostEqual(cambio.amount_total, 0.0)
+
+    def test_cambio_a_favor_del_cliente_sin_promocion_hasta_que_paga(self):
+        cambio = self._cambio([(100.0, self.iva22)], [(200.0, self.iva10)])
+        self._promo_en(cambio, self.promo_oca, {})
+        self.assertAlmostEqual(cambio.amount_total, -100.0)
+        # Se lleva algo más y pasa a pagar 100: ahí sí descuenta.
+        self._agregar(cambio, [(200.0, self.iva22)])
+        self._check_promo(cambio, 100.0, {self.iva22: -20.0})
+
+    def test_venta_comun_redondea_por_tasa_igual_que_siempre(self):
+        una = self._pedido(((99.99, self.iva22),))
+        self.metodo.getnet_modo_promociones = 'manual'
+        self._promo_en(una, self.promo_itau, {self.iva22: -10.0})
+        # Dos tasas: cada una redondea por su lado (0,01 + 0,01), no el
+        # porcentaje del neto (que daría 0,01).
+        dos = self._pedido(((0.05, self.iva22), (0.05, self.iva10)))
+        self._promo_en(dos, self.promo_itau, {self.iva22: -0.01, self.iva10: -0.01})
+
     def test_la_linea_de_promo_se_ve_con_su_nombre_y_no_se_edita_a_mano(self):
         self.metodo.getnet_modo_promociones = 'manual'
         order = self._pedido(((1000.0, self.iva22), (200.0, self.iva10)))

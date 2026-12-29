@@ -156,8 +156,10 @@ class PosBackendOrder(models.Model):
             grupos[clave] = grupos.get(clave, 0.0) + neto
         moneda = self.currency_id or self.company_id.currency_id
         vals = []
-        for clave, base in grupos.items():
-            importe = moneda.round(base * promocion.porcentaje / 100)
+        # Sin las líneas de la promoción, el total es lo que pagaría la tarjeta.
+        importes = self._getnet_importes_promocion(
+            grupos, self.amount_total, promocion.porcentaje, moneda)
+        for clave, importe in importes.items():
             if not importe:
                 continue
             vals.append({
@@ -172,6 +174,62 @@ class PosBackendOrder(models.Model):
             })
         Line.create(vals)
         self.invalidate_recordset(['amount_total', 'amount_pending'])
+
+    def _getnet_importes_promocion(self, grupos, neto, porcentaje, moneda):
+        """Cuánto descuenta la promoción en cada grupo de impuestos.
+
+        Sin grupos negativos, el porcentaje de cada uno. En un cambio puede
+        quedar un grupo en contra (se devuelve más de lo que se lleva a esa
+        tasa): su porcentaje saldría con el signo al revés, o sea un cargo.
+        Ahí el descuento es el porcentaje del NETO, que es lo que paga la
+        tarjeta, repartido en proporción entre los grupos positivos, con el
+        centavo sobrante en el último. Con el neto en cero o a favor del
+        cliente la tarjeta no paga nada: no hay descuento.
+
+        Args:
+            grupos: {clave de impuestos: neto del grupo, a precio de línea}.
+            neto: el total del pedido sin la promoción. No se suma acá: Odoo
+                redondea línea por línea, y con productos por peso la suma
+                puede dar un centavo distinto del total.
+
+        Returns:
+            dict: {clave de impuestos: importe a descontar, a precio de línea
+            y nunca negativo}.
+        """
+        if all(moneda.compare_amounts(base, 0.0) >= 0 for base in grupos.values()):
+            return {clave: moneda.round(base * porcentaje / 100)
+                    for clave, base in grupos.items()}
+        # Con distinto signo se compara plata con plata: cada grupo con sus
+        # impuestos, estén o no incluidos en el precio.
+        finales = {clave: self._getnet_con_impuestos(clave, base, moneda)
+                   for clave, base in grupos.items()}
+        # El neto se redondea ANTES del porcentaje: la resta deja 2,1299999…
+        # en vez de 2,13, y el 50 % caería en 1,06 en lugar de 1,07.
+        resta = total = moneda.round(moneda.round(neto) * porcentaje / 100)
+        if moneda.compare_amounts(total, 0.0) <= 0:
+            return {}
+        positivos = {clave: final for clave, final in finales.items()
+                     if moneda.compare_amounts(final, 0.0) > 0}
+        lugar = suma = sum(positivos.values())
+        importes = {}
+        for clave, final in positivos.items():
+            # Ni más de lo que resta (la última quedaría en negativo, otro
+            # cargo) ni menos de lo que no entra en los grupos que siguen (la
+            # última descontaría más de lo que vale). En la última, `lugar`
+            # es cero: se lleva todo lo que resta.
+            lugar -= final
+            importe = max(min(moneda.round(total * final / suma), resta),
+                          moneda.round(resta - lugar))
+            resta = moneda.round(resta - importe)
+            # De vuelta a precio de línea: sin el impuesto, si no va incluido.
+            importes[clave] = moneda.round(importe * grupos[clave] / final)
+        return importes
+
+    def _getnet_con_impuestos(self, clave, base, moneda):
+        """Lo que se paga por un grupo de impuestos, sin redondear."""
+        impuestos = self.env['account.tax'].sudo().browse(clave)
+        return impuestos.with_context(round_base=False).compute_all(
+            base, currency=moneda, rounding_method='round_globally')['total_included']
 
     def _getnet_lineas_base(self):
         """Las líneas sobre las que se calcula el porcentaje de la tarjeta.
