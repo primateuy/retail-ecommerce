@@ -27,7 +27,10 @@ from odoo.addons.odoo_pos_getnet_core.models.getnet_pos_terminal import (
 from odoo.addons.odoo_pos_getnet_core.models import (
     payment_transaction as pt_mod,
 )
-from odoo.addons.odoo_pos_getnet_core.tests.common import _RelojDeLaboratorio
+from odoo.addons.odoo_pos_getnet_core.tests.common import (
+    _RelojDeLaboratorio,
+    rechazo_de_getnet,
+)
 from odoo.addons.odoo_pos_getnet_pos_backend.models import (
     pos_backend_terminal_getnet as pb_mod,
 )
@@ -108,7 +111,8 @@ class TestGetnetPosBackend(TransactionCase):
 
         def fake(prov, metodo, params):
             llamadas.append((metodo, params))
-            return (dict(guion.pop(0)), '<req/>', '<resp/>')
+            rechazo = rechazo_de_getnet(metodo, params)
+            return (rechazo or dict(guion.pop(0)), '<req/>', '<resp/>')
 
         return llamadas, patch.object(
             type(self.provider), '_getnet_soap_transaccion', fake)

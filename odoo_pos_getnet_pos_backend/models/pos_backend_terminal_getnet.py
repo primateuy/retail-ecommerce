@@ -425,6 +425,7 @@ class PosBackendTerminalGetnet(models.AbstractModel):
                 'El ticket de la transacción original no es numérico '
                 '(%s); no se puede enviar la devolución.',
                 original.getnet_ticket)}
+        vals['FacturaNro'] = original._getnet_factura_nro_devolucion()
         if provider.getnet_modo_emulacion:
             vals['Configuracion'] = {'ModoEmulacion': True}
         # 🔴 Una devolución por cobro. Si ya hubo un intento —Odoo se reinició
@@ -443,8 +444,9 @@ class PosBackendTerminalGetnet(models.AbstractModel):
                 'Ya hubo un intento de devolución de este cobro '
                 '(%(ref)s, estado %(estado)s) y no se reintenta a ciegas: una '
                 'devolución repetida regala el importe. Verificarla contra '
-                'el cierre del adquirente.',
-                ref=referencia_dev, estado=previa.state)}
+                'el cierre del adquirente. Lo que contestó Getnet: %(getnet)s',
+                ref=referencia_dev, estado=previa.state,
+                getnet=previa.getnet_msg_respuesta or previa.state_message or _('nada'))}
         devolucion = env['payment.transaction'].sudo().create({
             'provider_id': provider.id,
             'payment_method_id': env.ref(

@@ -13,3 +13,8 @@ class PaymentTransaction(models.Model):
         copy=False,
         index=True,
     )
+
+    def _getnet_facturas_originales(self):
+        """Las que se cargaron en el pago: las mismas que miró el cobro."""
+        return (super()._getnet_facturas_originales()
+                | self.getnet_account_payment_id.getnet_source_invoice_ids)
