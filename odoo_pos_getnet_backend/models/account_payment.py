@@ -354,6 +354,7 @@ class AccountPayment(models.Model):
                     'válido (%s); no se puede enviar la devolución.',
                     tx_orig.reference, tx_orig.getnet_ticket))
             vals['Monto'] = getnet_utils.getnet_centavos(tx_orig.amount)
+            vals['FacturaNro'] = tx_orig._getnet_factura_nro_devolucion()
         else:
             vals['Operacion'] = getnet_utils.GETNET_OPERACION_VENTA
             vals['Monto'] = getnet_utils.getnet_centavos(self.amount)

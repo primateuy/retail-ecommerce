@@ -22,7 +22,7 @@ recuperación, que además pone al día la línea del POS.
     "author": "PRIMATE",
     "website": "https://www.primate.com",
     "category": "Point of Sale",
-    "version": "19.0.1.0.0",
+    "version": "19.0.1.0.1",
     "depends": [
         "odoo_pos_getnet_core",
         "pos_backend",

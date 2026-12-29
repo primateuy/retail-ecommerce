@@ -21,7 +21,10 @@ from odoo.addons.odoo_pos_getnet_core.models import getnet_utils
 from odoo.addons.odoo_pos_getnet_core.models import (
     payment_transaction as pt_mod,
 )
-from odoo.addons.odoo_pos_getnet_core.tests.common import _RelojDeLaboratorio
+from odoo.addons.odoo_pos_getnet_core.tests.common import (
+    _RelojDeLaboratorio,
+    rechazo_de_getnet,
+)
 
 # Nombres del WSDL real (enum de strings, Resp_TransaccionFinalizada).
 APROBADA = {
@@ -545,7 +548,56 @@ class TestGetnetBackend(TransactionCase):
         # como texto porque llega en un xs:double)
         self.assertEqual(vals['TicketOriginal'], 901)
         self.assertEqual(vals['Monto'], 25000)
-        self.assertNotIn('FacturaNro', vals)
+        # El cobro no llevó una factura: 0. Sin el campo, Getnet contesta
+        # «CAMPO REQUERIDO VERIFIQUE FACTURA» y no devuelve.
+        self._comprobar_dev(vals, 0)
+
+    def _comprobar_dev(self, vals, numero):
+        """El número va en el mensaje que sale, no sólo en el diccionario."""
+        self.assertEqual(vals['FacturaNro'], numero)
+        self.assertIsNone(rechazo_de_getnet('PostearTransaccion', {'Transaccion': vals}))
+        sobre = getnet_utils.getnet_build_soap_envelope(
+            'PostearTransaccion', {'Transaccion': vals}).decode()
+        self.assertIn('<dc:FacturaNro>%s</dc:FacturaNro>' % numero, sobre)
+        self.assertIn('<dc:Operacion>DEV</dc:Operacion>', sobre)
+        for campo in ('FacturaMonto', 'FacturaConsumidorFinal'):
+            self.assertNotIn(campo, sobre)
+
+    def _devolver_cobro_de(self, facturas):
+        cobro = self._create_payment(
+            amount=250.0, getnet_source_invoice_ids=[(6, 0, facturas.ids)])
+        tx = self._create_done_tx(cobro)
+        devolucion = self._create_payment(
+            payment_type='outbound', partner_type='supplier',
+            amount=250.0, getnet_original_transaction_id=tx.id)
+        return cobro, devolucion._getnet_prepare_transaccion_vals(self.provider, self.terminal)
+
+    def test_devolucion_lleva_la_factura_del_cobro(self):
+        """El mismo número que había llevado el cobro, sin la serie."""
+        factura = self._create_invoice_anexo()
+        numero = self._sellar_cfe(factura)
+        cobro, vals = self._devolver_cobro_de(factura)
+        self._comprobar_dev(vals, numero)
+        self.assertEqual(cobro._getnet_prepare_transaccion_vals(
+            self.provider, self.terminal)['FacturaNro'], numero)
+
+    def test_devolucion_con_varias_facturas_va_en_cero_como_el_cobro(self):
+        facturas = self._create_invoice_anexo() | self._create_invoice_anexo()
+        _cobro, vals = self._devolver_cobro_de(facturas)
+        self._comprobar_dev(vals, 0)
+
+    def test_devolucion_con_factura_sin_firmar_va_en_cero(self):
+        factura = self._create_invoice_anexo()
+        factura.sudo().write({'cfe': False})
+        _cobro, vals = self._devolver_cobro_de(factura)
+        self._comprobar_dev(vals, 0)
+
+    def test_devolucion_se_pasa_a_cero_cambiando_una_linea(self):
+        factura = self._create_invoice_anexo()
+        self._sellar_cfe(factura)
+        with patch.object(pt_mod, 'GETNET_DEVOLUCION_CON_FACTURA_ORIGINAL', False):
+            _cobro, vals = self._devolver_cobro_de(factura)
+        self._comprobar_dev(vals, 0)
 
     # ------------------------------------------------------------------
     # Worker

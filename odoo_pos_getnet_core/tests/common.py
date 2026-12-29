@@ -33,3 +33,21 @@ class _RelojDeLaboratorio:
     def __getattr__(self, nombre):
         import time as _time_real
         return getattr(_time_real, nombre)
+
+
+# Lo que contesta Getnet de verdad si falta el número de factura, medido el
+# 17/08/2026 en un cobro y visto en dos devoluciones con una terminal real.
+# El WSDL lo declara opcional; el concentrador lo exige.
+FALTA_FACTURA = {'Resp_CodigoRespuesta': '2',
+                 'Resp_MensajeError': 'CAMPO REQUERIDO VERIFIQUE FACTURA'}
+
+
+def rechazo_de_getnet(metodo, params):
+    """El rechazo que daría Getnet a ese envío, o None si lo acepta.
+
+    Los simuladores de las pruebas lo consultan antes de contestar. Sin esto
+    aprobaban cualquier cosa y no veían un campo que falta.
+    """
+    if metodo == 'PostearTransaccion' and 'FacturaNro' not in params['Transaccion']:
+        return dict(FALTA_FACTURA)
+    return None

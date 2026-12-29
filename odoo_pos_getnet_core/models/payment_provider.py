@@ -315,6 +315,19 @@ class PaymentProvider(models.Model):
                 'pendiente de un worker interrumpido).'))
         return True
 
+    def _getnet_token_de_otra(self, token, tx):
+        """Si esa identificación ya es de otra transacción.
+
+        El manual dice que mandar dos veces la misma factura devuelve el mismo
+        token. Una devolución lleva la factura de su cobro, y dos partes de la
+        misma venta llevan la misma.
+        """
+        if not token:
+            return False
+        return bool(self.env['payment.transaction'].sudo().search_count([
+            ('getnet_token', '=', token), ('provider_id', '=', self.id),
+            ('id', '!=', tx.id if tx else 0)], limit=1))
+
     def getnet_postear_transaccion_con_lock(self, terminal, transaccion_vals,
                                             origin, ref='', tx=None,
                                             start_worker=None):
@@ -354,7 +367,21 @@ class PaymentProvider(models.Model):
             terminal.getnet_release()
             getnet_utils.getnet_safe_commit(self.env)
             raise
+        if (getnet_utils.getnet_rc(data) == getnet_utils.GETNET_RC_OK
+                and transaccion_vals.get('Operacion') == getnet_utils.GETNET_OPERACION_DEVOLUCION
+                and self._getnet_token_de_otra(data.get('TokenNro'), tx)):
+            # Consultar ese token contestaría por la otra operación. Se
+            # contesta «no sé», que es lo que se sabe.
+            data = dict(data, Resp_CodigoRespuesta=getnet_utils.GETNET_RC_TRANSPORTE,
+                        Resp_MensajeError=_(
+                            'Getnet contestó con la identificación de otra operación '
+                            '(%s): no se sabe si la devolución salió. Verificala contra el '
+                            'cierre antes de repetirla.', data.get('TokenNro')))
         if getnet_utils.getnet_rc(data) != getnet_utils.GETNET_RC_OK:
+            _logger.warning(
+                'Getnet: %s de %s no aceptada (%s): %s',
+                transaccion_vals.get('Operacion'), ref or (tx and tx.reference) or '-',
+                getnet_utils.getnet_rc(data), data.get('Resp_MensajeError') or 'sin mensaje')
             # El polling no va a arrancar: la terminal debe quedar libre ya.
             terminal.getnet_release()
             getnet_utils.getnet_safe_commit(self.env)

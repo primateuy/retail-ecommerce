@@ -28,7 +28,10 @@ from odoo.tests import TransactionCase, tagged
 from odoo.addons.odoo_pos_getnet_core.models import (
     payment_transaction as pt_mod,
 )
-from odoo.addons.odoo_pos_getnet_core.tests.common import _RelojDeLaboratorio
+from odoo.addons.odoo_pos_getnet_core.tests.common import (
+    _RelojDeLaboratorio,
+    rechazo_de_getnet,
+)
 
 POSTEO_OK = {'Resp_CodigoRespuesta': '0', 'TokenNro': 'TOK-E2E',
              'Resp_TokenSegundosReConsultar': '1'}
@@ -170,7 +173,11 @@ class TestE2EPosBackendGetnet(TransactionCase):
 
     def _soap(self, guion):
         def fake(prov, metodo, params):
-            return (dict(guion.pop(0)), '<req/>', '<resp/>')
+            respuesta = rechazo_de_getnet(metodo, params) or dict(guion.pop(0))
+            if metodo == 'PostearTransaccion' and respuesta.get('TokenNro'):
+                # Una identificación por operación, como Getnet.
+                respuesta['TokenNro'] = 'TOK-%s' % uuid.uuid4().hex[:8]
+            return (respuesta, '<req/>', '<resp/>')
         return patch.object(
             type(self.provider), '_getnet_soap_transaccion', fake)
 

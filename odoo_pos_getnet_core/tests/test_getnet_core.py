@@ -20,6 +20,7 @@ from odoo.tests import TransactionCase, tagged
 
 from odoo.addons.odoo_pos_getnet_core.models import getnet_utils
 from odoo.addons.odoo_pos_getnet_core.tests.common import (
+    FALTA_FACTURA,
     _RelojDeLaboratorio,
 )
 from odoo.addons.odoo_pos_getnet_core.models import payment_provider as pp_mod
@@ -1477,6 +1478,55 @@ class TestGetnetCore(TransactionCase):
         self.assertEqual(self.terminal.lock_ref, 'TOK-OK')
         self.assertEqual(self.terminal.lock_origin, 'pos_backend')
         self.terminal.getnet_release()
+
+    def _postear(self, tx, operacion, respuesta):
+        with patch.object(type(self.provider), '_getnet_soap_transaccion',
+                          lambda *a: resp(dict(respuesta))):
+            data, _req, _resp = self.provider.getnet_postear_transaccion_con_lock(
+                self.terminal, {'EmpCod': 'NEWAGE', 'Operacion': operacion},
+                'pos_backend', ref='REF-4858', tx=tx)
+        self.terminal.invalidate_recordset()
+        return data
+
+    def test_devolucion_con_la_identificacion_de_otra_no_se_da_por_hecha(self):
+        """
+        El manual dice que mandar dos veces la misma factura devuelve la misma
+        identificación. Consultar ésa contestaría por la OTRA operación: diría
+        «aprobada» sin haber devuelto nada.
+        """
+        self._create_tx(getnet_token='TOK-DE-OTRA')
+        tx = self._create_tx(getnet_token=False)
+        data = self._postear(tx, 'DEV', {'Resp_CodigoRespuesta': '0', 'TokenNro': 'TOK-DE-OTRA'})
+        self.assertEqual(getnet_utils.getnet_rc(data), getnet_utils.GETNET_RC_TRANSPORTE)
+        self.assertIn('TOK-DE-OTRA', data['Resp_MensajeError'])
+        self.assertFalse(tx.getnet_token)
+        self.assertFalse(self.terminal.lock_origin, 'la terminal queda libre')
+
+    def test_devolucion_con_identificacion_propia_sigue(self):
+        tx = self._create_tx(getnet_token=False)
+        data = self._postear(tx, 'DEV', {'Resp_CodigoRespuesta': '0', 'TokenNro': 'TOK-PROPIO'})
+        self.assertEqual(getnet_utils.getnet_rc(data), getnet_utils.GETNET_RC_OK)
+        self.assertEqual(tx.getnet_token, 'TOK-PROPIO')
+        self.terminal.getnet_release()
+
+    def test_el_cobro_no_cambia_con_una_identificacion_repetida(self):
+        self._create_tx(getnet_token='TOK-DE-OTRA')
+        tx = self._create_tx(getnet_token=False)
+        data = self._postear(tx, 'VTA', {'Resp_CodigoRespuesta': '0', 'TokenNro': 'TOK-DE-OTRA'})
+        self.assertEqual(getnet_utils.getnet_rc(data), getnet_utils.GETNET_RC_OK)
+        self.assertEqual(tx.getnet_token, 'TOK-DE-OTRA')
+        self.terminal.getnet_release()
+
+    def test_lo_que_rechaza_getnet_queda_completo_en_el_registro(self):
+        tx = self._create_tx(getnet_token=False)
+        with self.assertLogs('odoo.addons.odoo_pos_getnet_core', 'WARNING') as registro:
+            self._postear(tx, 'DEV', FALTA_FACTURA)
+        texto = '\n'.join(registro.output)
+        for parte in ('CAMPO REQUERIDO VERIFIQUE FACTURA', 'REF-4858', 'DEV', '(2)'):
+            self.assertIn(parte, texto)
+
+    def test_sin_facturas_la_devolucion_va_en_cero(self):
+        self.assertEqual(self._create_tx()._getnet_factura_nro_devolucion(), 0)
 
     def test_cron_recupera_worker_muerto_con_la_referencia_real(self):
         """

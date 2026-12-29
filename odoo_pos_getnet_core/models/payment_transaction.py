@@ -51,6 +51,12 @@ GETNET_RECOVERY_BATCH = 20
 # y escondiendo el problema en el log.
 GETNET_RECOVERY_MAX_INTENTOS = 3
 
+# Qué número de factura lleva una devolución (Daryl, 29/12/2026): el de la
+# factura original, y 0 sólo si no hay. El manual no dice cuál va. Si Getnet lo
+# rechaza con una terminal real, poner False: todas van con 0, como el cobro
+# del POS.
+GETNET_DEVOLUCION_CON_FACTURA_ORIGINAL = True
+
 
 class PaymentTransaction(models.Model):
     _inherit = 'payment.transaction'
@@ -319,6 +325,41 @@ class PaymentTransaction(models.Model):
                 # getnet_safe_commit como TODO commit del módulo — el único
                 # cr.commit() crudo sigue siendo el de adentro de esa función.
                 getnet_utils.getnet_safe_commit(self.env)
+
+    # ------------------------------------------------------------------
+    # Número de factura de una devolución
+    # ------------------------------------------------------------------
+    def _getnet_factura_nro_devolucion(self):
+        """El FacturaNro de la devolución de este cobro. ÚNICO lugar que lo decide.
+
+        Lo usan el POS y Contabilidad. El campo va SIEMPRE: el WSDL lo declara
+        opcional, pero sin él el concentrador contesta «CAMPO REQUERIDO
+        VERIFIQUE FACTURA» y no devuelve.
+
+        Returns:
+            int: El número del CFE de la factura original, sin la serie. 0 si
+                no hay una factura única, o si todavía no tiene número.
+        """
+        self.ensure_one()
+        sin_factura = getnet_utils.GETNET_FACTURA_NRO_SIN_FACTURA
+        if not GETNET_DEVOLUCION_CON_FACTURA_ORIGINAL:
+            return sin_factura
+        facturas = self.sudo()._getnet_facturas_originales().filtered(
+            lambda move: move.move_type == 'out_invoice' and move.state == 'posted')
+        if len(facturas) != 1 or 'cfe' not in facturas._fields or not facturas.cfe:
+            return sin_factura
+        try:
+            return getnet_utils.getnet_entero_contrato(facturas.numero_cfe(), 'FacturaNro')
+        except Exception as error:  # noqa: BLE001 - el formato del CFE es de la localización
+            _logger.warning(
+                'Getnet: no se pudo leer el número del CFE de %s (%s); la '
+                'devolución de %s va con FacturaNro=%s.',
+                facturas.display_name, error, self.reference, sin_factura)
+            return sin_factura
+
+    def _getnet_facturas_originales(self):
+        """Las facturas que pagó este cobro. Cada flujo dice cuáles son."""
+        return self.env['account.move']
 
     # ------------------------------------------------------------------
     # Post-procesamiento nativo

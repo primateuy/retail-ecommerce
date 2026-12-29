@@ -20,7 +20,10 @@ from odoo.tools import mute_logger
 from odoo.addons.odoo_pos_getnet_core.models import (
     payment_transaction as pt_mod,
 )
-from odoo.addons.odoo_pos_getnet_core.tests.common import _RelojDeLaboratorio
+from odoo.addons.odoo_pos_getnet_core.tests.common import (
+    _RelojDeLaboratorio,
+    rechazo_de_getnet,
+)
 from odoo.addons.odoo_pos_getnet_promociones.models import (
     getnet_supuestos_lectura as supuestos,
 )
@@ -198,6 +201,9 @@ class TestPromocionesGetnet(TransactionCase):
         """guion: {metodo: [respuestas]}. Deja en self.llamadas lo posteado."""
         def fake(prov, metodo, params):
             self.llamadas.append((metodo, params))
+            rechazo = rechazo_de_getnet(metodo, params)
+            if rechazo:
+                return rechazo, '<req/>', '<r/>'
             cola = guion.get(metodo)
             if not cola:
                 raise AssertionError('llamada no guionada: %s' % metodo)

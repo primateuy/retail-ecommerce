@@ -78,6 +78,21 @@ class PaymentTransaction(models.Model):
         return linea
 
     # ------------------------------------------------------------------
+    def _getnet_facturas_originales(self):
+        """Las del pedido que cobró. Se lo encuentra por la línea del cobro.
+
+        Antes de finalizar no hay ninguna. Sólo busca: `getnet_pos_backend_linea`
+        además escribe, y esto corre en la conexión propia de la terminal.
+        """
+        facturas = super()._getnet_facturas_originales()
+        if self.getnet_transaction_origin != 'pos_backend' or not self.getnet_pos_backend_reference:
+            return facturas
+        lineas = self.env['pos_backend.order.payment.line'].sudo().search([
+            ('transaction_reference', '=', self.getnet_pos_backend_reference),
+            ('origin_payment_line_id', '=', False)])
+        return facturas | lineas.order_id.invoice_ids
+
+    # ------------------------------------------------------------------
     @api.model
     def _getnet_cron_recover_inflight(self):
         """Además de recuperar, deja al día las líneas del POS que esperaban."""
