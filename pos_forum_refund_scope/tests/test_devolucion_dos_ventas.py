@@ -12,13 +12,14 @@ import uuid
 from unittest.mock import patch
 
 from odoo import fields
+from odoo.exceptions import UserError
 from odoo.tests import TransactionCase, tagged
 
 LOGGER_BASE = "odoo.addons.point_of_sale.models.pos_order"
 
 
-@tagged("post_install", "-at_install")
-class TestDevolucionDosVentas(TransactionCase):
+class DevolucionComun(TransactionCase):
+    """Caja, clienta con tarjeta de puntos y armado de ventas y devoluciones."""
 
     @classmethod
     def setUpClass(cls):
@@ -115,6 +116,10 @@ class TestDevolucionDosVentas(TransactionCase):
         lineas.append(self._linea(self.nueva, sum(prendas.mapped("price_unit")) + 780.0))
         self.tarjeta.points = 100
         return self._datos(lineas, **otros)
+
+
+@tagged("post_install", "-at_install")
+class TestDevolucionDosVentas(DevolucionComun):
 
     # ----------------------------------------------------------------- puntos
     def test_una_venta_queda_como_siempre(self):
@@ -276,9 +281,9 @@ class TestDevolucionDosVentas(TransactionCase):
         facturar.assert_called_once()
 
     def test_pedida_a_mano_el_error_se_ve(self):
-        """Límite conocido: facturar dos facturas de origen queda para otra entrega."""
+        """Estas facturas de prueba no tienen tipo de comprobante: no se puede, y lo dice."""
         ventas = self._venta(1000.0) | self._venta(2000.0)
         self._facturar(ventas)
         orden = self._mandar(self._cambio(ventas, to_invoice=True))
-        with self.assertRaises(ValueError):
+        with self.assertRaises(UserError):
             orden.action_pos_order_invoice()

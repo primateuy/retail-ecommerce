@@ -52,26 +52,27 @@ class PosOrder(models.Model):
         return origenes.account_move if len(origenes) > 1 else origenes.account_move.browse()
 
     def _process_saved_order(self, draft):
-        """No intenta facturar en la caja una devolución de dos facturas.
+        """No intenta en la caja una factura que no se puede hacer.
 
-        Odoo arma la factura con una sola de origen y falla. Ese error deshace todo: la venta
-        ya cobrada no quedaría guardada. Se apaga el pedido antes, donde el core lo decide,
-        como hace pos_cfc_contingencia. Pedirla a mano no cambia: el error se ve.
+        Intentarla daría un error que deshace todo: la venta ya cobrada no quedaría guardada.
+        Se apaga el pedido antes, donde el core lo decide, como hace pos_cfc_contingencia.
+        Cuándo no se puede lo dice pos_order_invoice.py.
         """
-        sin_factura = not draft and self.to_invoice and len(self._forum_facturas_de_origen()) > 1
+        sin_factura = not draft and self.to_invoice and self._forum_motivo_sin_factura()
         if sin_factura:
             self.to_invoice = False
         res = super()._process_saved_order(draft)
         if sin_factura:
             ventas = self.sudo().refunded_order_ids
-            _logger.warning("Orden %s: sin factura, devuelve dos facturas (ventas %s).",
-                            self.pos_reference, ventas.ids)
+            _logger.warning("Orden %s: sin factura, devuelve dos facturas (ventas %s). %s",
+                            self.pos_reference, ventas.ids, sin_factura)
             # pos.order no tiene historial de mensajes: va en las notas internas de la orden.
             aviso = _(
                 "SIN FACTURA: esta orden devuelve artículos de %(cantidad)s ventas con facturas "
-                "distintas (%(ventas)s) y eso no se puede facturar desde la caja. El cobro no "
-                "se tocó. La factura la resuelve administración.",
-                cantidad=len(ventas), ventas=", ".join(ventas.mapped("name")))
+                "distintas (%(ventas)s) y no se pudo facturar desde la caja. %(motivo)s El cobro "
+                "no se tocó. La factura la resuelve administración.",
+                cantidad=len(ventas), ventas=", ".join(ventas.mapped("name")),
+                motivo=sin_factura)
             self.note = "\n".join(filter(None, [self.note, aviso]))
         return res
 
@@ -83,13 +84,14 @@ class PosOrder(models.Model):
         Pregunta aparte porque, si es un reintento, create_from_ui no devuelve la orden.
 
         :param list recibos: números de recibo.
-        :return list: los que devuelven dos facturas y no tienen la suya.
+        :return list: los que devuelven dos facturas y no se pueden facturar. Si la factura
+            falló por otra causa no es este aviso: con OCA avisa el del 3738.
         """
         ordenes = self.search([
             ("pos_reference", "in", recibos), ("account_move", "=", False),
             ("state", "in", ("paid", "done"))])
         return ordenes.filtered(
-            lambda orden: len(orden._forum_facturas_de_origen()) > 1).mapped("pos_reference")
+            lambda orden: orden._forum_motivo_sin_factura()).mapped("pos_reference")
 
     def _forum_devolver_canjes(self, origenes):
         """Devuelve los puntos canjeados en cada venta de origen, una sola vez por venta.

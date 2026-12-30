@@ -1,8 +1,8 @@
 # POS Forum - Alcance del reembolso
 
-> **Límite importante (ticket 3934).** Si igual llega una devolución de dos ventas facturadas, queda
-> cobrada y **sin factura**. El ticket sale como siempre, sin tipo, serie, número ni QR, y **no dice
-> que no es fiscal: puede parecer una factura**. La caja avisa, pero sólo si se recargó.
+> **Límite importante (ticket 3934).** Una devolución de dos ventas que **no se puede facturar** (ver
+> abajo cuáles) queda cobrada y **sin factura**. El ticket sale como siempre, sin tipo, serie, número ni
+> QR, y **no dice que no es fiscal: puede parecer una factura**. La caja avisa, pero sólo si se recargó.
 
 Corrige el cartel **«Se seleccionaron varias órdenes facturadas»** que corta la
 devolución en el PDV sin motivo visible para el cajero.
@@ -82,24 +82,42 @@ Nuevo, sin número. Ahora queda **Pagada**, con el número de las dos ventas, y 
 
 Con una sola venta de origen no cambia nada.
 
-**La factura no se intenta.** Odoo sólo sabe armarla con una de origen; el error deshacía todo y la
-venta ya cobrada no quedaba guardada. Sólo pasa con dos o más **facturas** distintas. La orden queda
-con una explicación en **Notas internas**, y la caja muestra:
+### La factura, con dos facturas de origen
+
+Sale **un solo comprobante por la diferencia**, con las devoluciones en negativo, igual que con una sola
+venta. Con total cero también. Las dos facturas quedan nombradas en la referencia y en «facturas
+devueltas», que sale en el PDF de Odoo. No van en el CFE; con una sola venta tampoco.
+
+**No se factura si:**
+
+- el total es a favor del cliente: una nota de crédito lleva una sola factura de origen;
+- una de las facturas es de otra empresa, otra moneda u otro cliente (se compara el cliente comercial de
+  cada factura con el de la orden);
+- son de tipos distintos, **e-Factura con e-Ticket**, o una no tiene tipo. Se compara el código de DGI
+  (`dgi_cfe_type`).
+
+En esos casos la caja no la intenta, porque un error desharía la venta ya cobrada. La orden queda Pagada,
+con el motivo en **Notas internas**, y la caja muestra:
 
 > **Venta guardada: la factura NO se emitió**
 > La Orden 01234-001-0005 devuelve dos compras facturadas y no se puede facturar desde la caja. No la
 > vuelvas a cobrar. El ticket que sale no es un comprobante fiscal. Avisá a administración con ese
 > número.
 
-**Al facturarla, primero borrar esa nota** de «Notas internas»: Odoo copia las notas de la orden en la
-factura.
+La nota se borra sola cuando la orden recibe su factura, y no pasa a la factura. Lo que haya escrito la
+tienda en esas notas queda.
 
 **Cómo listarlas:** en Órdenes del punto de venta, filtro personalizado **Notas internas contiene
 «SIN FACTURA»** y **Factura no está establecida**.
 
 Límites:
 
-- Pedir la factura a mano desde el servidor sigue dando error (`Expected singleton`).
+- Con dos facturas se pierde el enlace en la ficha de la factura original («factura revertida»), porque
+  admite una sola. Sí quedan nombradas en la referencia y en «facturas devueltas».
+- Pedir a mano una que no se puede muestra el motivo y no factura.
+- Si la factura falla por otra causa (un dato del cliente, el diario), pasa lo mismo que con una sola
+  venta: con un cobro OCA la venta queda Pagada y la caja avisa; con otro medio, no se guarda y la caja
+  muestra el error.
 - En programas que dan puntos «por orden» se mira una sola de las dos ventas. El de Forum es por
   importe.
 
