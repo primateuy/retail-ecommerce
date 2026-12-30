@@ -1,5 +1,9 @@
 # POS Forum - Alcance del reembolso
 
+> **Límite importante (ticket 3934).** Si igual llega una devolución de dos ventas facturadas, queda
+> cobrada y **sin factura**. El ticket sale como siempre, sin tipo, serie, número ni QR, y **no dice
+> que no es fiscal: puede parecer una factura**. La caja avisa, pero sólo si se recargó.
+
 Corrige el cartel **«Se seleccionaron varias órdenes facturadas»** que corta la
 devolución en el PDV sin motivo visible para el cajero.
 
@@ -66,6 +70,38 @@ Pruebas, sin navegador:
 CORE=<odoo>/addons/point_of_sale/static/src/app/screens/ticket_screen/ticket_screen.js \
     node --test pos_forum_refund_scope/tests/js/test_refund_origin.mjs
 ```
+
+### Si igual llegan dos ventas
+
+Puede venir de una caja sin recargar. Antes, el módulo de puntos fallaba y la orden quedaba en
+Nuevo, sin número. Ahora queda **Pagada**, con el número de las dos ventas, y con los puntos bien:
+
+- se restan los de todo lo devuelto, una vez;
+- los puntos canjeados se devuelven una sola vez por venta (campo `check`, el que ya usaba el módulo
+  de puntos).
+
+Con una sola venta de origen no cambia nada.
+
+**La factura no se intenta.** Odoo sólo sabe armarla con una de origen; el error deshacía todo y la
+venta ya cobrada no quedaba guardada. Sólo pasa con dos o más **facturas** distintas. La orden queda
+con una explicación en **Notas internas**, y la caja muestra:
+
+> **Venta guardada: la factura NO se emitió**
+> La Orden 01234-001-0005 devuelve dos compras facturadas y no se puede facturar desde la caja. No la
+> vuelvas a cobrar. El ticket que sale no es un comprobante fiscal. Avisá a administración con ese
+> número.
+
+**Al facturarla, primero borrar esa nota** de «Notas internas»: Odoo copia las notas de la orden en la
+factura.
+
+**Cómo listarlas:** en Órdenes del punto de venta, filtro personalizado **Notas internas contiene
+«SIN FACTURA»** y **Factura no está establecida**.
+
+Límites:
+
+- Pedir la factura a mano desde el servidor sigue dando error (`Expected singleton`).
+- En programas que dan puntos «por orden» se mira una sola de las dos ventas. El de Forum es por
+  importe.
 
 ## Limpiar las marcas viejas
 
