@@ -462,6 +462,21 @@ class TestOrdenCobradaIncompleta(TransactionCase):
                             vuelta, lines=lineas, amount_total=total, amount_paid=total,
                             amount_return=200.0 - total), orden)
 
+    def test_pagada_que_vuelve_vacia_y_ya_hay_otra_vacia(self):
+        """Antes de este módulo Odoo guardaba la vacía como otra orden: no es la completa."""
+        datos = self._dos_prendas()
+        self._mandar(datos)
+        orden = self._guardadas(datos)
+        vacia = dict(datos, lines=[], amount_total=0, amount_paid=0, amount_return=200.0)
+        otra = orden.copy({
+            "lines": False, "pos_reference": orden.pos_reference, "state": "paid",
+            "name": "Vacía (test 3934)", "access_token": orden.access_token,
+            "amount_total": 0, "amount_paid": 0,
+        })
+        self.assertFalse(otra.lines)
+        self.assertEqual(len(self._guardadas(datos)), 2)
+        self._assert_rechazada(vacia, orden)
+
     def test_pagada_sin_codigo_de_acceso_se_reconoce_por_la_transaccion(self):
         datos = self._dos_prendas(access_token="")
         self._mandar(datos)

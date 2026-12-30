@@ -62,16 +62,18 @@ class PosOrder(models.Model):
         Indica si lo que manda la caja ya está completo en otra orden con el mismo recibo.
 
         El core compara contra todas las del recibo. Si la misma venta quedó guardada dos veces
-        y una tiene una línea más, reenviar la otra no pierde nada. Es la única búsqueda del
-        módulo, y sólo se hace antes de rechazar.
+        y una tiene una línea más, reenviar la otra no pierde nada. Una guardada sin líneas no
+        cuenta: es la que Odoo creaba antes de este módulo. Es la única búsqueda del módulo, y
+        sólo se hace antes de rechazar.
         """
         self.ensure_one()
         otras = self.search([
             ("pos_reference", "=", self.pos_reference), ("id", "!=", self.id),
             ("state", "!=", "cancel"),
         ])
-        return any(otra._pdog_misma_venta(data) and not otra._pdog_lineas_que_faltan(data)
-                   for otra in otras)
+        return any(
+            otra.lines and otra._pdog_misma_venta(data) and not otra._pdog_lineas_que_faltan(data)
+            for otra in otras)
 
     def _pdog_verificar(self, data, borrador=False):
         """
