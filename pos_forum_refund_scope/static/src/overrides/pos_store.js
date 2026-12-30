@@ -1,7 +1,10 @@
 /** @odoo-module */
 
 import { PosStore } from "@point_of_sale/app/store/pos_store";
+import { ErrorPopup } from "@point_of_sale/app/errors/popups/error_popup";
+import { _t } from "@web/core/l10n/translation";
 import { patch } from "@web/core/utils/patch";
+import { forumRecibosAPreguntar } from "@pos_forum_refund_scope/utils/refund_invoice";
 
 /**
  * Limpia, al abrir el PDV, las marcas de reembolso abandonadas.
@@ -24,6 +27,44 @@ import { patch } from "@web/core/utils/patch";
  * semantica correcta: es estado de pantalla, no un dato del negocio.
  */
 patch(PosStore.prototype, {
+    /**
+     * Avisa si una devolución de dos ventas quedó sin factura (ticket 3934).
+     *
+     * Va acá porque por acá pasan la venta, los reintentos y las que quedaron sin
+     * mandar. El ticket sale igual que siempre, así que sin el aviso parece facturada.
+     */
+    async _save_to_server(orders, options) {
+        const recibos = options?.draft ? [] : forumRecibosAPreguntar(orders);
+        const resultado = await super._save_to_server(...arguments);
+        if (recibos.length) {
+            await this._forumAvisarSinFactura(recibos);
+        }
+        return resultado;
+    },
+
+    async _forumAvisarSinFactura(recibos) {
+        try {
+            const sinFactura = await this.orm.silent.call(
+                "pos.order",
+                "forum_devoluciones_sin_factura",
+                [recibos]
+            );
+            for (const recibo of sinFactura) {
+                // Sin await: el velo de la validación sigue puesto y esperar el «Ok»
+                // dejaría la caja trabada con el aviso abajo.
+                this.popup.add(ErrorPopup, {
+                    title: _t("Venta guardada: la factura NO se emitió"),
+                    // Un solo literal: el extractor de traducciones no toma concatenados.
+                    // prettier-ignore
+                    body: _t("La %s devuelve dos compras facturadas y no se puede facturar desde la caja. No la vuelvas a cobrar. El ticket que sale no es un comprobante fiscal. Avisá a administración con ese número.", recibo),
+                });
+            }
+        } catch (error) {
+            // El aviso no puede romper la venta, que ya está guardada y con su nota.
+            console.error("pos_forum_refund_scope: no se pudo avisar que falta la factura", error);
+        }
+    },
+
     async after_load_server_data() {
         const resultado = await super.after_load_server_data(...arguments);
         this.forumLimpiarMarcasDeReembolsoAbandonadas();

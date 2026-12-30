@@ -32,13 +32,18 @@
     "author": "PRIMATE",
     "website": "https://www.primateuy.com",
     "category": "Point of Sale",
-    "version": "17.0.1.0.0",
+    "version": "17.0.1.2.0",
+    # Los dos últimos, para quedar por encima de lo que redefinen: el módulo de puntos
+    # (_compute_order_name y onDoRefund) y el de la búsqueda (refunded_order_ids).
     "depends": [
         "point_of_sale",
+        "advanced_loyalty_management",
+        "pos_forum_order_search_expand",
     ],
     "data": [],
     "assets": {
         "point_of_sale._assets_pos": [
+            "pos_forum_refund_scope/static/src/utils/**/*",
             "pos_forum_refund_scope/static/src/overrides/**/*",
         ],
     },
