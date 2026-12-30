@@ -46,6 +46,27 @@ Con eso:
 `_getRefundableDetails` tiene un único uso en todo el código (core y custom), así que el
 patch es acotado.
 
+## Una devolución por compra (ticket 3934)
+
+Desde una devolución abierta se podía volver a tocar **Reembolso**, elegir **otra venta** del mismo
+cliente y sumarla. Esa orden devuelve dos facturas y no se puede facturar. Ahora la caja avisa y no
+la suma:
+
+> **Una devolución por compra**
+> La orden abierta ya tiene la devolución de otra compra. Terminala primero y después hacé la de esta.
+
+- Sumar otro artículo de la **misma** venta, o hacer un cambio, sigue igual.
+- El Odoo de 2026 ya no las mezcla: abre otra orden sin decir nada. Con este módulo la cajera ve el
+  mismo aviso, una sola vez, en las dos versiones.
+- **Hay que recargar la caja.** Una sin recargar las sigue mezclando.
+
+Pruebas, sin navegador:
+
+```sh
+CORE=<odoo>/addons/point_of_sale/static/src/app/screens/ticket_screen/ticket_screen.js \
+    node --test pos_forum_refund_scope/tests/js/test_refund_origin.mjs
+```
+
 ## Limpiar las marcas viejas
 
 Las marcas que ya quedaron colgadas **se borran solas**: el módulo las descarta al abrir el

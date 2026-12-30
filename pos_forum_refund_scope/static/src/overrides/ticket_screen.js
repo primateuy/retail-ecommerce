@@ -1,7 +1,10 @@
 /** @odoo-module */
 
 import { TicketScreen } from "@point_of_sale/app/screens/ticket_screen/ticket_screen";
+import { ErrorPopup } from "@point_of_sale/app/errors/popups/error_popup";
+import { _t } from "@web/core/l10n/translation";
 import { patch } from "@web/core/utils/patch";
+import { forumYaDevuelveOtraVenta } from "@pos_forum_refund_scope/utils/refund_origin";
 
 /**
  * Acota el reembolso a la orden seleccionada.
@@ -23,6 +26,34 @@ import { patch } from "@web/core/utils/patch";
  * autofactura deja facturadas practicamente todas.
  */
 patch(TicketScreen.prototype, {
+    /**
+     * No deja sumar una segunda venta a una devolucion abierta (ticket 3934).
+     *
+     * El Odoo de produccion (2025) agrega las lineas a la orden abierta si es del mismo
+     * cliente, y esa mezcla no se puede facturar. El de 2026 abre otra orden sin decir
+     * nada. Aca se avisa y no se sigue, asi que en los dos la cajera ve lo mismo, una vez.
+     * Con otro cliente los dos abren otra orden: no hay nada que avisar.
+     */
+    async onDoRefund() {
+        const elegida = this.getSelectedOrder();
+        const abierta = this.props?.destinationOrder;
+        if (
+            elegida &&
+            abierta &&
+            elegida.get_partner() === abierta.get_partner() &&
+            forumYaDevuelveOtraVenta(abierta.get_orderlines(), elegida.get_orderlines())
+        ) {
+            this.popup.add(ErrorPopup, {
+                title: _t("Una devolución por compra"),
+                // Un solo literal: el extractor de traducciones no toma concatenados.
+                // prettier-ignore
+                body: _t("La orden abierta ya tiene la devolución de otra compra. Terminala primero y después hacé la de esta."),
+            });
+            return;
+        }
+        return super.onDoRefund(...arguments);
+    },
+
     _getRefundableDetails(partner) {
         const detalles = super._getRefundableDetails(...arguments);
         const ordenSeleccionada = this.getSelectedOrder();
