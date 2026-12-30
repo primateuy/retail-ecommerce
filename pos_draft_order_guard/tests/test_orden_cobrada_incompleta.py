@@ -6,6 +6,7 @@ La primera parte es lo que NO se puede rechazar: por acá pasan todas las ventas
 rechazo equivocado corta la caja. La segunda, lo que sí. Todo entra por
 ``create_from_ui``, que es lo que llama la caja.
 """
+import itertools
 import json
 import uuid
 from unittest.mock import patch
@@ -461,6 +462,163 @@ class TestOrdenCobradaIncompleta(TransactionCase):
                         self._assert_rechazada(dict(
                             vuelta, lines=lineas, amount_total=total, amount_paid=total,
                             amount_return=200.0 - total), orden)
+
+    def _foto_general(self, orden, tarjeta):
+        """Todo lo que una orden mal guardada podría mover."""
+        self.env.flush_all()
+        self.env.invalidate_all()
+        cuenta = {modelo: self.env[modelo].search_count([]) for modelo in (
+            "pos.order", "pos.order.line", "pos.payment", "stock.picking", "stock.move",
+            "account.move", "account.move.line")}
+        return dict(
+            cuenta, estado=orden.state, total=orden.amount_total, pagado=orden.amount_paid,
+            lineas=orden.lines.ids, pagos=orden.payment_ids.mapped("amount"),
+            factura=orden.account_move.id, traslados=orden.picking_ids.ids,
+            puntos=tarjeta.points if tarjeta else 0)
+
+    def test_se_reusa_para_otra_venta(self):
+        """La vacía queda en la caja y se usa para otra persona.
+
+        Trae productos nuevos y el pago viejo: si se guardara, saldría mercadería cobrada con
+        la plata de otra venta. Se rechaza en todas las combinaciones y no se mueve nada.
+        """
+        tarjeta, puntos = False, {}
+        if "loyalty.card" in self.env:
+            programa = self.env["loyalty.program"].create({
+                "name": "Puntos (test 3934)", "program_type": "loyalty", "trigger": "auto",
+                "applies_on": "both", "rule_ids": [(0, 0, {"reward_point_mode": "money",
+                                                          "reward_point_amount": 0.01})]})
+            tarjeta = self.env["loyalty.card"].create({
+                "program_id": programa.id, "partner_id": self.clienta.id, "points": 100})
+            puntos = {str(tarjeta.id): {"points": 10, "program_id": programa.id,
+                                        "coupon_id": tarjeta.id}}
+        vieja = self.sesion
+        otra_caja = self.config.copy({"name": "Caja 2 (test 3934)", "payment_method_ids": [
+            (6, 0, self.tarjeta.ids)]})
+        otra_caja.open_ui()
+        nueva = otra_caja.current_session_id
+        nueva.write({"state": "opened"})
+        combinaciones = 0
+        for medio, transaccion in (("tarjeta", "T-1"), ("efectivo", None)):
+            for guardada in ("en Nuevo", "Pagada", "Facturada"):
+                datos = self._dos_prendas(transaccion, coupon_point_changes=puntos)
+                orden = self._trabada(datos)
+                vuelta = self._de_vuelta(orden)
+                if guardada != "en Nuevo":
+                    orden.action_pos_order_paid()
+                if guardada == "Facturada":
+                    # En borrador: no se confirma ni se emite.
+                    orden.write({"state": "invoiced", "account_move": self.env[
+                        "account.move"].create({"move_type": "out_invoice",
+                                                "partner_id": self.clienta.id}).id})
+                for sesion, facturar, pago_nuevo, cantidad in itertools.product(
+                        (vieja, nueva), (False, True), (None, "tarjeta", "efectivo"), (2, 5)):
+                    total = 980.0 if pago_nuevo else 200.0
+                    pagos = list(vuelta["statement_ids"])
+                    if pago_nuevo:
+                        # Ya aprobado en la terminal: se simula, no se llama a nadie.
+                        pagos.append(self._pago(
+                            780.0, self.tarjeta if pago_nuevo == "tarjeta" else self.efectivo,
+                            "T-NUEVA" if pago_nuevo == "tarjeta" else None))
+                    reusada = dict(
+                        vuelta, pos_session_id=sesion.id, to_invoice=facturar,
+                        statement_ids=pagos, amount_total=total, amount_paid=total,
+                        coupon_point_changes=puntos,
+                        lines=[self._linea(self.prendas[2 + n % 2], precio=total / cantidad)
+                               for n in range(cantidad)])
+                    with self.subTest(medio=medio, guardada=guardada, facturar=facturar,
+                                      sesion="vieja" if sesion == vieja else "nueva",
+                                      pago_nuevo=pago_nuevo, lineas=cantidad):
+                        antes = self._foto_general(orden, tarjeta)
+                        with self.assertLogs(LOGGER_BASE, level="ERROR"), \
+                                self.assertRaises(UserError), self.env.cr.savepoint():
+                            self._mandar(reusada)
+                        self.assertEqual(self._foto_general(orden, tarjeta), antes)
+                    combinaciones += 1
+        self.assertEqual(combinaciones, 144)
+        # Con la vacía abierta, le suman la devolución de otra compra de la misma clienta.
+        otra_venta = self._dos_prendas()
+        self._mandar(otra_venta)
+        devuelta = self._guardadas(otra_venta).lines[0]
+        for guardada in ("en Nuevo", "Pagada"):
+            orden = self._trabada(self._dos_prendas())
+            vuelta = self._de_vuelta(orden)
+            if guardada == "Pagada":
+                orden.action_pos_order_paid()
+            with self.subTest(devolucion=True, guardada=guardada):
+                antes = self._foto_general(orden, tarjeta)
+                with self.assertLogs(LOGGER_BASE, level="ERROR"), \
+                        self.assertRaises(UserError), self.env.cr.savepoint():
+                    self._mandar(dict(
+                        vuelta, amount_total=-100.0, amount_paid=-100.0, amount_return=300.0,
+                        lines=[self._linea(self.prendas[0], cantidad=-1,
+                                           refunded_orderline_id=devuelta.id)]))
+                self.assertEqual(self._foto_general(orden, tarjeta), antes)
+
+    def _pagada_sin_codigo(self):
+        """En efectivo y sin código de acceso: sólo la identifica el número del servidor."""
+        orden = self._trabada(self._dos_prendas(None, access_token=""))
+        vuelta = self._de_vuelta(orden)
+        orden.action_pos_order_paid()
+        return orden, vuelta
+
+    def test_se_reconoce_por_el_numero_del_servidor(self):
+        for nuevas in (0, 2, 5):
+            with self.subTest(productos_nuevos=nuevas):
+                orden, vuelta = self._pagada_sin_codigo()
+                self.assertEqual(vuelta["server_id"], orden.id)
+                total = 200.0 if nuevas else 0.0
+                self._assert_rechazada(dict(
+                    vuelta, amount_total=total, amount_paid=total, amount_return=200.0 - total,
+                    lines=[self._linea(self.prendas[2], precio=200.0 / nuevas)
+                           for _numero in range(nuevas)]), orden)
+
+    def test_otra_venta_sin_numero_del_servidor_o_con_el_de_otra(self):
+        """Mismo recibo, pero nada que diga que es la misma: se guarda aparte."""
+        ajena = self._dos_prendas()
+        self._mandar(ajena)
+        for numero in (False, self._guardadas(ajena).id):
+            with self.subTest(server_id=bool(numero)):
+                orden, _vuelta = self._pagada_sin_codigo()
+                otra = dict(self._datos([self._linea(self.prendas[2])],
+                                        [self._pago(100.0, self.efectivo)]),
+                            name=orden.pos_reference, server_id=numero)
+                self._mandar(otra)
+                self.assertEqual(len(self._guardadas(otra)), 2)
+                self.assertEqual(len(orden.lines), 2)
+
+    def test_reenvio_completo_con_numero_del_servidor(self):
+        orden, vuelta = self._pagada_sin_codigo()
+        self._mandar(vuelta)
+        self.assertEqual(self._guardadas(vuelta), orden)
+
+    def test_aviso_si_trae_productos_nuevos(self):
+        """La cajera cree que es otra venta: hay que decirle qué pasó con lo que agregó."""
+        for guardada in ("en Nuevo", "Pagada"):
+            with self.subTest(guardada=guardada):
+                orden = self._trabada(self._dos_prendas())
+                vuelta = self._de_vuelta(orden)
+                if guardada == "Pagada":
+                    orden.action_pos_order_paid()
+                aviso = self._assert_rechazada(dict(vuelta, lines=[
+                    self._linea(self.prendas[2]), self._linea(self.prendas[3])]), orden)
+                for texto in (orden.pos_reference, "Lo que agregaste ahora NO se guardó",
+                              "ese cobro ya está hecho: no lo repitas", "Avisá a soporte",
+                              "Podés seguir vendiendo"):
+                    self.assertIn(texto, aviso)
+                self.assertNotIn("incompleta", aviso)
+
+    def test_un_premio_recalculado_no_es_un_producto_nuevo(self):
+        if "is_reward_line" not in self.env["pos.order.line"]._fields:
+            self.skipTest("Sin pos_loyalty no hay premios.")
+        premio = self._premio()
+        orden = self._trabada(self._dos_prendas())
+        vuelta = self._de_vuelta(orden)
+        aviso = self._assert_rechazada(dict(vuelta, lines=[
+            vuelta["lines"][0], self._linea(premio.discount_line_product_id, precio=-10.0,
+                                            is_reward_line=True, reward_id=premio.id)]), orden)
+        self.assertIn("llegó incompleta", aviso)
+        self.assertNotIn("Lo que agregaste", aviso)
 
     def test_pagada_que_vuelve_vacia_y_ya_hay_otra_vacia(self):
         """Antes de este módulo Odoo guardaba la vacía como otra orden: no es la completa."""

@@ -88,7 +88,7 @@ class PosOrder(models.Model):
         faltan = self._pdog_lineas_que_faltan(data)
         if not faltan or not self._pdog_cobrada():
             return False
-        misma = data.get("server_id") == self.id or self._pdog_misma_venta(data)
+        misma = self._pdog_misma_venta(data)
         _logger.warning(
             "Orden %s (id %s) ya cobrada: la caja mandó %s líneas y hay %s guardadas; no se "
             "guarda. Misma venta: %s. Borrador: %s. Líneas que faltan: %s",
@@ -97,6 +97,18 @@ class PosOrder(models.Model):
         )
         if borrador:
             return True
+        if misma and self._pdog_trae_productos_nuevos(data):
+            # La caja reusó la orden: para la cajera es otra venta, y pudo volver a cobrar.
+            raise UserError(_(
+                "Esta orden ya estaba cobrada de antes (%s). Lo que agregaste ahora NO se "
+                "guardó.\n\n"
+                "Si recién cobraste, con tarjeta o en efectivo, ese cobro ya está hecho: no lo "
+                "repitas.\n"
+                "No entregues la mercadería ni borres esta orden. Avisá a soporte con ese "
+                "número.\n"
+                "Podés seguir vendiendo en una orden nueva.",
+                self.pos_reference,
+            ))
         if misma:
             motivo = _("Esta venta ya está cobrada y llegó incompleta (%s).", self.pos_reference)
         else:
@@ -112,9 +124,13 @@ class PosOrder(models.Model):
         Indica si lo que manda la caja es esta misma venta.
 
         No alcanza con el número de recibo: en Forum se repite en la misma caja con ventas
-        distintas. Tiene que coincidir algo que sólo comparte la misma venta.
+        distintas. Tiene que coincidir algo que sólo comparte la misma venta: el número de la
+        orden en el servidor, que la caja guarda, el código de acceso, la transacción o una
+        línea.
         """
         self.ensure_one()
+        if data.get("server_id") == self.id:
+            return True
         if self.access_token and self.access_token == data.get("access_token"):
             return True
         transacciones = {pago[2].get("transaction_id") for pago in data["statement_ids"]}
@@ -122,6 +138,15 @@ class PosOrder(models.Model):
             return True
         recibidas = {linea[2].get("uuid") for linea in data["lines"]}
         return bool(recibidas.intersection(filter(None, self.lines.mapped("uuid"))))
+
+    def _pdog_trae_productos_nuevos(self, data):
+        """Indica si llegan productos que esta orden no tiene. Un premio recalculado no cuenta."""
+        self.ensure_one()
+        guardadas = set(self.lines.mapped("uuid"))
+        return any(
+            linea[2].get("uuid") and linea[2]["uuid"] not in guardadas
+            and not linea[2].get("is_reward_line")
+            for linea in data["lines"])
 
     def _pdog_cobrada(self):
         """
