@@ -29,6 +29,7 @@
                             <field name="issuer_code"/>
                             <field name="issuer_name"/>
                             <field name="acquirer"/>
+                            <field name="acquirer_name"/>
                             <field name="installments"/>
                         </group>
                     </group>
@@ -75,7 +76,12 @@
                     <field name="pos_id" optional="show"/>
                     <field name="ticket_number" optional="show"/>
                     <field name="card_last_four" optional="show"/>
-                    <field name="acquirer" optional="show"/>
+                    <!-- Oculta, no quitada: puede haber vistas propias que se apoyen en ella. -->
+                    <field name="acquirer" column_invisible="True"/>
+                    <field name="acquirer_name" string="Adquirente" optional="show"/>
+                    <field name="authorization_code" optional="show"/>
+                    <field name="issuer_name" optional="show"/>
+                    <field name="installments" optional="show"/>
                     <field name="fiserv_transaction_id" optional="show"/>
                 </xpath>
             </field>
@@ -91,6 +97,7 @@
                     <field name="ticket_number"/>
                     <field name="fiserv_transaction_id"/>
                     <field name="acquirer"/>
+                    <field name="acquirer_name"/>
                 </xpath>
                 <xpath expr="//filter[@name='live_transactions']" position="after">
                     <filter string="Fiserv ITD" name="fiserv_provider" domain="[('provider_code', '=', 'fiserv')]"/>

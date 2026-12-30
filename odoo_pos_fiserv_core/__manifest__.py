@@ -18,7 +18,7 @@ No arrastra dependencia de 'point_of_sale'. Para el flujo contable instalar
     "author": "PRIMATE",
     "website": "https://www.primate.com",
     "category": "Accounting/Payment",
-    "version": "19.0.1.0.0",
+    "version": "19.0.1.0.1",
     "depends": [
         "base",
         "bus",
