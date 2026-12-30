@@ -1126,7 +1126,8 @@ class PaymentTransaction(models.Model):
         method = self.env.ref(primary_method_xmlid, raise_if_not_found=False)
         if not method:
             return ''
-        brand = self.env['payment.method'].search([
+        # Las marcas quedan archivadas al deshabilitar el proveedor y Odoo no las reactiva.
+        brand = self.env['payment.method'].with_context(active_test=False).search([
             ('primary_payment_method_id', '=', method.id),
             ('code', '=', code),
         ], limit=1)
