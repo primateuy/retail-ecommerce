@@ -9,6 +9,8 @@ campos adicionales y métodos de creación y actualización.
 
 from odoo import fields, models, api
 from odoo.exceptions import ValidationError
+from odoo.osv import expression
+from odoo.tools import remove_accents
 import logging
 import json
 
@@ -122,6 +124,22 @@ POS_RESPONSE_CODE_MESSAGES = {
     'XX': 'Cualquier otro código no especificado, denegada. RECHAZADA',
 }
 
+# Adquirentes por código. Documentación: Especificación Fiserv ITD v3.5, pág. 81.
+FISERV_ACQUIRER_NAMES = {
+    1: 'Totalnet',
+    2: 'American Express',
+    3: 'Cabal',
+    4: 'Edenred',
+    5: 'OCA',
+    6: 'Créditos Directos',
+    8: 'Fiserv',
+    19: 'Mides',
+    25: 'Creditel',
+    50: 'Club del Este',
+    78: 'Anda',
+    90: 'Passcard',
+}
+
 
 class PaymentTransaction(models.Model):
     """
@@ -168,7 +186,16 @@ class PaymentTransaction(models.Model):
         string='Adquirente',
         help='Proveedor de pago (Acquirer)'
     )
-    
+
+    # Sólo para mostrar: ``acquirer`` conserva el número porque ITD lo exige en las
+    # anulaciones.
+    acquirer_name = fields.Char(
+        string='Nombre del Adquirente',
+        compute='_compute_acquirer_name',
+        search='_search_acquirer_name',
+        help='Nombre del adquirente según el código que informa Fiserv ITD.',
+    )
+
     ticket_number = fields.Char(
         string='Número de Ticket',
         help='Número de ticket de la transacción'
@@ -244,6 +271,69 @@ class PaymentTransaction(models.Model):
         string='Respuesta Completa del POS',
         help='Respuesta completa del POS en formato JSON para auditoría'
     )
+
+    @api.model
+    def _fiserv_acquirer_display_name(self, code):
+        """
+        Nombre a mostrar para un código de adquirente de ITD.
+
+        Args:
+            code (str|bool): Valor guardado en ``acquirer``.
+
+        Returns:
+            str|bool: Nombre de la tabla; False si es 0 o está vacío (no hubo
+                adquirente); el mismo código si no figura en la tabla.
+        """
+        code = str(code or '').strip()
+        if not code.isdecimal():
+            return code or False
+        number = int(code)
+        if not number:
+            return False
+        return FISERV_ACQUIRER_NAMES.get(number, code)
+
+    @api.depends('acquirer', 'provider_code')
+    def _compute_acquirer_name(self):
+        """Traduce el código sólo en Fiserv; en otros proveedores muestra lo guardado."""
+        for tx in self:
+            if tx.provider_code == 'fiserv':
+                tx.acquirer_name = self._fiserv_acquirer_display_name(tx.acquirer)
+            else:
+                tx.acquirer_name = tx.acquirer
+
+    @api.model
+    def _search_acquirer_name(self, operator, value):
+        """
+        Busca por lo que se ve en pantalla.
+
+        En Fiserv evalúa el nombre de cada código presente en la base y filtra por
+        los códigos que cumplen; en los demás proveedores busca en ``acquirer``.
+        """
+        # sudo: payment.provider sólo lo lee el administrador; no se devuelven sus datos.
+        fiserv_ids = self.env['payment.provider'].sudo().search([('code', '=', 'fiserv')]).ids
+        groups = self.sudo()._read_group([('provider_id', 'in', fiserv_ids)], ['acquirer'])
+        codes = [
+            code for (code,) in groups
+            if self._fiserv_acquirer_name_matches(code, operator, value)
+        ]
+        return expression.OR([
+            [('provider_id', 'in', fiserv_ids), ('acquirer', 'in', codes)],
+            [('provider_id', 'not in', fiserv_ids), ('acquirer', operator, value)],
+        ])
+
+    @api.model
+    def _fiserv_acquirer_name_matches(self, code, operator, value):
+        """Indica si el nombre de ``code`` cumple ``operator value``, como lo haría una búsqueda."""
+        negative = operator in expression.NEGATIVE_TERM_OPERATORS
+        if negative:
+            operator = expression.TERM_OPERATORS_NEGATION[operator]
+        name = self._fiserv_acquirer_display_name(code)
+        if operator.endswith('like'):
+            value = str(value or '')
+            if operator.endswith('ilike'):
+                name, value = remove_accents(name or ''), remove_accents(value)
+        probe = self.new({'acquirer': name})
+        return bool(probe.filtered_domain([('acquirer', operator, value)])) != negative
 
     @staticmethod
     def _parse_itd_quota(val):
@@ -1126,7 +1216,8 @@ class PaymentTransaction(models.Model):
         method = self.env.ref(primary_method_xmlid, raise_if_not_found=False)
         if not method:
             return ''
-        brand = self.env['payment.method'].search([
+        # Las marcas quedan archivadas al deshabilitar el proveedor y Odoo no las reactiva.
+        brand = self.env['payment.method'].with_context(active_test=False).search([
             ('primary_payment_method_id', '=', method.id),
             ('code', '=', code),
         ], limit=1)
